@@ -73,4 +73,13 @@ public final class PermissionPoints {
      * 查询点踩记录（仅坐席，用于 golden set 候选队列）。
      */
     public static final String FEEDBACK_BAD_READ = "feedback:bad:read";
+
+    // ---- 知识库（RAG） ----
+    /**
+     * 检索公司知识库（两种角色都有）。
+     * <p>
+     * 角色差异不体现在权限点上，而在数据范围：visibility='agent' 的文档
+     * 只对坐席检索可见（RagSearchService 的 SQL 过滤），客户永远查不到。
+     */
+    public static final String RAG_KNOWLEDGE_SEARCH = "rag:knowledge:search";
 }

@@ -37,7 +37,8 @@ public final class Authorization {
             PermissionPoints.SUBSCRIPTION_READ,
             // 自助客户给自己办认购 / 撤销：权限点放开，"只能操作本人数据"由 DataScope 在工具内兜底
             PermissionPoints.SUBSCRIPTION_CREATE,
-            PermissionPoints.SUBSCRIPTION_CANCEL
+            PermissionPoints.SUBSCRIPTION_CANCEL,
+            PermissionPoints.RAG_KNOWLEDGE_SEARCH
     );
 
     private static final Set<String> AGENT = Set.of(
@@ -53,7 +54,8 @@ public final class Authorization {
             PermissionPoints.SUBSCRIPTION_READ,
             PermissionPoints.SUBSCRIPTION_CREATE,
             PermissionPoints.SUBSCRIPTION_CANCEL,
-            PermissionPoints.AUDIT_READ
+            PermissionPoints.AUDIT_READ,
+            PermissionPoints.RAG_KNOWLEDGE_SEARCH
     );
 
     private Authorization() {

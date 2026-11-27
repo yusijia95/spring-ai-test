@@ -7,6 +7,7 @@ import com.yusijia.houseclientservices.security.UserContext;
 import com.yusijia.houseclientservices.tool.BaiduMapToolGuard;
 import com.yusijia.houseclientservices.tool.ExternalContentGuard;
 import com.yusijia.houseclientservices.tool.ProjectTools;
+import com.yusijia.houseclientservices.tool.RagTools;
 import com.yusijia.houseclientservices.tool.SessionStateTools;
 import com.yusijia.houseclientservices.tool.UserProfileTools;
 import com.yusijia.houseclientservices.tool.SubscriptionTools;
@@ -48,7 +49,8 @@ public class ToolRegistry {
             "createSubscription", PermissionPoints.SUBSCRIPTION_CREATE,
             "cancelSubscription", PermissionPoints.SUBSCRIPTION_CANCEL,
             "searchPerson", PermissionPoints.DATA_PERSON_SEARCH,
-            "searchOrg", PermissionPoints.DATA_ORG_SEARCH
+            "searchOrg", PermissionPoints.DATA_ORG_SEARCH,
+            "searchKnowledge", PermissionPoints.RAG_KNOWLEDGE_SEARCH
     );
 
     public ToolRegistry(SubscriptionTools subscriptionTools,
@@ -56,6 +58,7 @@ public class ToolRegistry {
                         WebSearchTools webSearchTools,
                         SessionStateTools sessionStateTools,
                         UserProfileTools userProfileTools,
+                        RagTools ragTools,
                         ToolCallbackProvider[] mcpToolProviders,
                         SkillCatalog skillCatalog) {
         // MCP 白名单由技能声明推导：SKILL.md 的 tools 里写了哪些，就注册哪些。
@@ -66,7 +69,7 @@ public class ToolRegistry {
         Set<String> dropped = new LinkedHashSet<>();
         // 本地 @Tool 方法
         ToolCallback[] businessCallbacks = MethodToolCallbackProvider.builder()
-                .toolObjects(subscriptionTools, projectTools, webSearchTools, sessionStateTools, userProfileTools)
+                .toolObjects(subscriptionTools, projectTools, webSearchTools, sessionStateTools, userProfileTools, ragTools)
                 .build()
                 .getToolCallbacks();
         for (ToolCallback callback : businessCallbacks) {
