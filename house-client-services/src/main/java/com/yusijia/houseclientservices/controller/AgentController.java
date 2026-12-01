@@ -1,12 +1,14 @@
 package com.yusijia.houseclientservices.controller;
 
 import com.yusijia.houseclientservices.agent.AgentPrompts;
+import com.yusijia.houseclientservices.agent.HybridRetrievalPolicy;
 import com.yusijia.houseclientservices.agent.RetrievalPlanner;
 import com.yusijia.houseclientservices.agent.Skill;
 import com.yusijia.houseclientservices.agent.SkillSelector;
 import com.yusijia.houseclientservices.agent.ToolRegistry;
 import com.yusijia.houseclientservices.agent.memory.AgentChatMemory;
 import com.yusijia.houseclientservices.agent.memory.UserProfileStore;
+import com.yusijia.houseclientservices.agent.rag.RagSearchService;
 import com.yusijia.houseclientservices.controller.dto.ChatRequest;
 import com.yusijia.houseclientservices.security.Authorization;
 import com.yusijia.houseclientservices.security.PermissionPoints;
@@ -15,6 +17,7 @@ import com.yusijia.houseclientservices.service.AgentAuditService;
 import com.yusijia.houseclientservices.service.ConversationService;
 import jakarta.servlet.http.HttpServletRequest;
 import com.yusijia.houseclientservices.tool.ProjectTools;
+import com.yusijia.houseclientservices.tool.RagTools;
 import com.yusijia.houseclientservices.tool.SessionStateTools;
 import com.yusijia.houseclientservices.tool.ToolExecutionContext;
 import com.yusijia.houseclientservices.tool.WebSearchTools;
@@ -51,6 +54,7 @@ public class AgentController {
     private final ChatClient houseServiceChatClient;
     private final ProjectTools projectTools;
     private final WebSearchTools webSearchTools;
+    private final RagTools ragTools;
     private final SkillSelector skillSelector;
     private final RetrievalPlanner retrievalPlanner;
     private final ToolRegistry toolRegistry;
@@ -60,10 +64,15 @@ public class AgentController {
     private final AgentAuditService agentAuditService;
     private final UserProfileStore userProfileStore;
     private final String chatModel;
+    /** RAG 是否走系统主导的前置检索（关掉则退回"模型自己调 searchKnowledge"） */
+    private final boolean ragPrefetchEnabled;
+    /** 内部资料"足够权威"的分数阈值：达到就不再追加联网检索 */
+    private final double hybridSufficientScore;
 
     public AgentController(@Qualifier("houseServiceChatClient") ChatClient houseServiceChatClient,
                            ProjectTools projectTools,
                            WebSearchTools webSearchTools,
+                           RagTools ragTools,
                            SkillSelector skillSelector,
                            RetrievalPlanner retrievalPlanner,
                            ToolRegistry toolRegistry,
@@ -72,10 +81,13 @@ public class AgentController {
                            ConversationService conversationService,
                            AgentAuditService agentAuditService,
                            UserProfileStore userProfileStore,
-                           @Value("${agent.chat.model:qwen-max}") String chatModel) {
+                           @Value("${agent.chat.model:qwen-max}") String chatModel,
+                           @Value("${agent.rag.prefetch.enabled:true}") boolean ragPrefetchEnabled,
+                           @Value("${agent.rag.search.hybrid-sufficient-score:0.55}") double hybridSufficientScore) {
         this.houseServiceChatClient = houseServiceChatClient;
         this.projectTools = projectTools;
         this.webSearchTools = webSearchTools;
+        this.ragTools = ragTools;
         this.skillSelector = skillSelector;
         this.retrievalPlanner = retrievalPlanner;
         this.toolRegistry = toolRegistry;
@@ -85,6 +97,8 @@ public class AgentController {
         this.agentAuditService = agentAuditService;
         this.userProfileStore = userProfileStore;
         this.chatModel = chatModel;
+        this.ragPrefetchEnabled = ragPrefetchEnabled;
+        this.hybridSufficientScore = hybridSufficientScore;
     }
 
     @PostMapping(value = "/chat", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
@@ -118,10 +132,32 @@ public class AgentController {
         List<Skill> skills = skillSelector.select(conversationId, request.message(),
                 String.valueOf(user.userId()));
 
-        // 联网检索由系统主导：先规划出多条 query 并发检索，模型只负责依据资料作答。
-        // 规划失败或不需要检索时（空列表），退回"模型自己调 webSearch"的旧路径。
+        // ===== 混合检索（内部 RAG + 外部联网）=====
+        // 两块资料必须分开承载：外部网页是不可信数据（要 untrusted 包装 + 熔断写工具），
+        // 内部知识库是本公司文档（不需要不可信标记，也绝不能触发写工具熔断）。
+        boolean knowledgeSelected = skills.stream().anyMatch(skill -> "knowledge".equals(skill.name()));
+        boolean webSelected = skills.stream().anyMatch(skill -> "web-search".equals(skill.name()));
+
+        // ① 内部知识库前置检索（系统主导）：命中就把片段拼进 prompt，并收回模型自主调用的决策权
+        String knowledge = null;
+        double knowledgeTop = 0d;
+        if (ragPrefetchEnabled && knowledgeSelected) {
+            List<RagSearchService.ChunkHit> hits = ragTools.retrieve(request.message(), user);
+            if (!hits.isEmpty()) {
+                knowledge = ragTools.format(hits);
+                knowledgeTop = hits.get(0).score();
+            }
+            log.info("agent chat: RAG 前置检索 hits={}, top={}", hits.size(), knowledgeTop);
+        }
+
+        // ② 决策：内部够权威就跳过联网；内部不足且有 web 需求时补公开信息
+        HybridRetrievalPolicy.Decision decision = HybridRetrievalPolicy.decide(
+                knowledgeSelected, knowledge != null, knowledgeTop, webSelected, hybridSufficientScore);
+
+        // ③ 外部联网前置检索（系统主导）：沿用原逻辑，规划失败时退回"模型自己调 webSearch"
         String retrieval = null;
-        if (skills.stream().anyMatch(skill -> "web-search".equals(skill.name()))) {
+        if (decision == HybridRetrievalPolicy.Decision.WEB_ONLY
+                || decision == HybridRetrievalPolicy.Decision.HYBRID) {
             List<String> queries = retrievalPlanner.plan(request.message());
             if (queries.isEmpty()) {
                 log.info("agent chat: 检索规划为空，退回模型自主检索");
@@ -130,6 +166,8 @@ public class AgentController {
                 log.info("agent chat: 检索规划 queries={}", queries);
             }
         }
+        log.info("agent chat: 混合检索决策={} knowledgeHit={} webRetrieval={}",
+                decision, knowledge != null, retrieval != null);
 
         // 顺序：硬约束 + 技能流程 → 会话事实 → 更早对话摘要。
         // 状态与摘要都在技能之后：事实优先于流程说明里的默认行为。
@@ -151,13 +189,22 @@ public class AgentController {
             systemPrompt = systemPrompt + "\n" + digestBlock;
         }
         // 检索正文搬去 user 消息后，system 只补纯格式约束（不含正文，安全）
+        if (knowledge != null) {
+            systemPrompt = systemPrompt + "\n" + AgentPrompts.knowledgeFormatBlock();
+        }
         if (retrieval != null && !retrieval.isBlank()) {
             systemPrompt = systemPrompt + "\n" + AgentPrompts.retrievalFormatBlock();
         }
 
         List<ToolCallback> toolCallbacks = toolRegistry.forSkills(skills, user);
+        // 前置检索成功就把对应工具摘掉，收回模型"要不要再查"的决策权。
+        // 注意 searchKnowledge 只在有命中时摘：未命中要留给模型换 query 再试一次。
+        if (knowledge != null) {
+            toolCallbacks = toolCallbacks.stream()
+                    .filter(callback -> !"searchKnowledge".equals(callback.getToolDefinition().name()))
+                    .toList();
+        }
         if (retrieval != null && !retrieval.isBlank()) {
-            // 检索已经做完，把工具摘掉，模型的"要不要再查"决策权在这里被收回
             toolCallbacks = toolCallbacks.stream()
                     .filter(callback -> !"webSearch".equals(callback.getToolDefinition().name()))
                     .toList();
@@ -182,7 +229,7 @@ public class AgentController {
         // 本轮没有业务工具（纯问答 / 检索结果已由系统注入）时走真流式：
         // 不需要"漏答补齐"和"认购防幻觉"这类对全文的校验，逐字返回体验更好。
         if (toolCallbacks.isEmpty()) {
-            Flux<String> flux = withUserMessages(houseServiceChatClient.prompt(), systemPrompt, retrieval, request.message())
+            Flux<String> flux = withUserMessages(houseServiceChatClient.prompt(), systemPrompt, knowledge, retrieval, request.message())
                     .advisors(advisor -> advisor.param(ChatMemory.CONVERSATION_ID, scopedConversationId))
                     .toolContext(toolContext)
                     .stream()
@@ -191,7 +238,7 @@ public class AgentController {
                     .switchIfEmpty(Flux.just("抱歉，未能处理您的请求，请您重新描述。"));
             return attachSummary(flux, user, conversationId, skills, toolNames, hasRetrieval, exec, startTime);
         }
-        String answer = answerWithTools(systemPrompt, retrieval, request.message(), toolCallbacks,
+        String answer = answerWithTools(systemPrompt, knowledge, retrieval, request.message(), toolCallbacks,
                 scopedConversationId, exec);
         logSummary(conversationId, skills, toolNames, hasRetrieval, answer, startTime);
         // P0-5：同步写审计（有工具路径拿得到完整工具调用记录），写失败不影响已生成的回答
@@ -255,14 +302,21 @@ public class AgentController {
      * </ul>
      */
     private ChatClient.ChatClientRequestSpec withUserMessages(ChatClient.ChatClientRequestSpec spec,
-                                                             String systemPrompt, String retrieval, String message) {
+                                                             String systemPrompt,
+                                                             String knowledge,
+                                                             String retrieval,
+                                                             String message) {
         ChatClient.ChatClientRequestSpec withSystem = spec.system(systemPrompt);
-        if (retrieval == null || retrieval.isBlank()) {
-            return withSystem.user(message);
+        // 顺序：内部资料 → 外部资料 → 客户原问题。
+        // 内部在前是因为公司口径优先，模型按"先内部后外部"的顺序理解依据；
+        // 客户问题最后是就近原则，模型更容易抓住本轮的真正诉求。
+        if (knowledge != null && !knowledge.isBlank()) {
+            withSystem = withSystem.messages(new UserMessage(AgentPrompts.knowledgeBlock(knowledge)));
         }
-        return withSystem
-                .messages(new UserMessage(AgentPrompts.untrustedBlock(retrieval)))
-                .user(message);
+        if (retrieval != null && !retrieval.isBlank()) {
+            withSystem = withSystem.messages(new UserMessage(AgentPrompts.untrustedBlock(retrieval)));
+        }
+        return withSystem.user(message);
     }
 
     /**
@@ -273,10 +327,10 @@ public class AgentController {
      *   <li>清理开头孤立的标点。</li>
      * </ul>
      */
-    private String answerWithTools(String systemPrompt, String retrieval, String message,
+    private String answerWithTools(String systemPrompt, String knowledge, String retrieval, String message,
                                    List<ToolCallback> toolCallbacks, String conversationId,
                                    ToolExecutionContext exec) {
-        ChatResponse chatResponse = withUserMessages(houseServiceChatClient.prompt(), systemPrompt, retrieval, message)
+        ChatResponse chatResponse = withUserMessages(houseServiceChatClient.prompt(), systemPrompt, knowledge, retrieval, message)
                 .toolCallbacks(toolCallbacks)
                 .advisors(advisor -> advisor.param(ChatMemory.CONVERSATION_ID, conversationId))
                 .toolContext(Map.of(ToolExecutionContext.KEY, exec))

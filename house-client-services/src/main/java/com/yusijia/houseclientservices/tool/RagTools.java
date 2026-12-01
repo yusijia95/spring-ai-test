@@ -25,6 +25,10 @@ public class RagTools {
 
     private static final Logger log = LoggerFactory.getLogger(RagTools.class);
 
+    /** 给模型看的降级文案：不抛异常，让模型能转述成"暂无该资料" */
+    private static final String NOT_READY = "知识库暂未就绪，本问题无法基于知识库回答。";
+    private static final String NO_RESULT = "知识库中未检索到相关内容。禁止编造答案，应直接告知客户暂无该资料并建议联系置业顾问。";
+
     private final RagSearchService ragSearchService;
 
     public RagTools(RagSearchService ragSearchService) {
@@ -38,13 +42,40 @@ public class RagTools {
             ToolContext toolContext) {
         String role = resolveRole(toolContext);
         if (!ragSearchService.isAvailable()) {
-            return "知识库暂未就绪，本问题无法基于知识库回答。";
+            return NOT_READY;
         }
         List<RagSearchService.ChunkHit> hits = ragSearchService.search(query, role, 0);
         log.info("searchKnowledge query={}, role={}, hits={}", query, role, hits.size());
         if (hits.isEmpty()) {
-            return "知识库中未检索到相关内容。禁止编造答案，应直接告知客户暂无该资料并建议联系置业顾问。";
+            return NO_RESULT;
         }
+        return format(hits);
+    }
+
+    /**
+     * 系统主导的前置检索入口（混合检索用）：不依赖 {@link ToolContext}，角色由登录用户决定。
+     * <p>
+     * 与 {@link #searchKnowledge(String, ToolContext)} 的分工：这个方法是"系统主导"的路径，
+     * 检索结果由调用方拼进 prompt，回答那一轮不再给模型 searchKnowledge 工具；
+     * {@code searchKnowledge} 保留为模型自主调用的路径（前置检索未命中时仍会下发）。
+     *
+     * @return 命中片段（按相似度降序）；库未就绪或异常时返回空列表，由调用方决定怎么表达
+     */
+    public List<RagSearchService.ChunkHit> retrieve(String query, UserContext user) {
+        if (!ragSearchService.isAvailable()) {
+            return List.of();
+        }
+        String role = user != null && user.isAgent() ? "agent" : "customer";
+        List<RagSearchService.ChunkHit> hits = ragSearchService.search(query, role, 0);
+        log.info("retrieve(prefetch) query={}, role={}, hits={}", query, role, hits.size());
+        return hits == null ? List.of() : hits;
+    }
+
+    /**
+     * 把命中片段格式化成给模型看的文本（带 [1][2] 编号，供引用回填）。
+     * 工具路径与前置检索路径共用，保证两条路的引用编号语义一致。
+     */
+    public String format(List<RagSearchService.ChunkHit> hits) {
         StringBuilder sb = new StringBuilder("【知识库检索结果】\n");
         for (RagSearchService.ChunkHit hit : hits) {
             sb.append('[').append(hit.index()).append("] ")

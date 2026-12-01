@@ -108,4 +108,48 @@ class RagToolsTest {
         tools.searchKnowledge("q", contextWith(AGENT));
         assertEquals("agent", svc.lastRole);
     }
+
+    // ==================== 前置检索路径（混合检索用） ====================
+
+    @Test
+    void 前置检索按登录用户决定角色_不依赖ToolContext() {
+        FakeSearchService svc = new FakeSearchService(true, List.of());
+        RagTools tools = new RagTools(svc);
+        tools.retrieve("q", null);
+        assertEquals("customer", svc.lastRole);
+        tools.retrieve("q", AGENT);
+        assertEquals("agent", svc.lastRole);
+        tools.retrieve("q", CUSTOMER);
+        assertEquals("customer", svc.lastRole);
+    }
+
+    @Test
+    void 前置检索库未就绪返回空列表() {
+        FakeSearchService svc = new FakeSearchService(false, List.of(
+                new ChunkHit(1, "不该返回", "policy", "", "正文", 0.9)));
+        RagTools tools = new RagTools(svc);
+        assertTrue(tools.retrieve("q", CUSTOMER).isEmpty());
+    }
+
+    @Test
+    void 前置检索命中原样返回_供调用方判断top1分数() {
+        List<ChunkHit> hits = List.of(
+                new ChunkHit(1, "南京二手住宅税费指引", "policy", "税费/增值税", "满2年免征增值税……", 0.82),
+                new ChunkHit(2, "契税优惠政策", "policy", "税费/契税", "首套90平以下1%……", 0.71));
+        RagTools tools = new RagTools(new FakeSearchService(true, hits));
+        List<ChunkHit> out = tools.retrieve("南京二手房增值税怎么算", CUSTOMER);
+        assertEquals(2, out.size());
+        assertEquals(0.82, out.get(0).score());
+    }
+
+    @Test
+    void 前置检索与工具路径的格式化输出一致() {
+        List<ChunkHit> hits = List.of(
+                new ChunkHit(1, "南京二手住宅税费指引", "policy", "税费/增值税", "满2年免征增值税……", 0.82));
+        FakeSearchService svc = new FakeSearchService(true, hits);
+        RagTools tools = new RagTools(svc);
+        String viaTool = tools.searchKnowledge("q", contextWith(CUSTOMER));
+        String viaPrefetch = tools.format(hits);
+        assertEquals(viaTool, viaPrefetch, "两条路径的引用编号格式必须一致");
+    }
 }
