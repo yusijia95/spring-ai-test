@@ -15,6 +15,10 @@
     <properties>
         <java.version>21</java.version>
         <jedis.version>5.2.0</jedis.version>
+        <!-- RAG 文档解析：Office 全格式（doc/docx/xls/xlsx/ppt/pptx） -->
+        <poi.version>5.2.5</poi.version>
+        <!-- RAG 文档解析：PDF 文本层（只抽文本，不做版面还原） -->
+        <pdfbox.version>2.0.30</pdfbox.version>
     </properties>
     <dependencies>
         <dependency>
@@ -85,6 +89,30 @@
         <dependency>
             <groupId>org.springframework.ai</groupId>
             <artifactId>spring-ai-starter-mcp-client</artifactId>
+        </dependency>
+
+        <!-- RAG 文档解析（知识库上传）：Office 二进制 + OOXML 两套实现 -->
+        <dependency>
+            <groupId>org.apache.poi</groupId>
+            <artifactId>poi</artifactId>
+            <version>${poi.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>org.apache.poi</groupId>
+            <artifactId>poi-ooxml</artifactId>
+            <version>${poi.version}</version>
+        </dependency>
+        <!-- .doc / .ppt 是老 OLE 二进制格式，HWPF/HSLF 只在这个包里 -->
+        <dependency>
+            <groupId>org.apache.poi</groupId>
+            <artifactId>poi-scratchpad</artifactId>
+            <version>${poi.version}</version>
+        </dependency>
+        <!-- RAG 文档解析（知识库上传）：PDF 文本层抽取 -->
+        <dependency>
+            <groupId>org.apache.pdfbox</groupId>
+            <artifactId>pdfbox</artifactId>
+            <version>${pdfbox.version}</version>
         </dependency>
     </dependencies>
 
