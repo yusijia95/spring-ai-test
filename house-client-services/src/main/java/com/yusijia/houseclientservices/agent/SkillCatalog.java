@@ -89,6 +89,15 @@ public class SkillCatalog {
         if (!dbSkills.isEmpty()) {
             log.info("DB 技能已就绪: {}", dbSkills.stream()
                     .map(s -> s.name() + "(v" + s.version() + ")").collect(Collectors.joining(", ")));
+            // 增量种子：DB 已有数据时，classpath 新增的技能（例如新加的 knowledge）不会自动入库，
+            // 而"DB 非空就跳过种子"会让它永远缺失。这里只补 DB 中完全不存在的技能名。
+            List<Skill> missing = findMissingInDb(classpathSkills);
+            if (!missing.isEmpty()) {
+                log.info("发现 {} 个未入库的 classpath 技能，增量种子: {}",
+                        missing.size(), missing.stream().map(Skill::name).collect(Collectors.joining(", ")));
+                seedFromClasspath(missing);
+                dbSkills = loadFromDb(null);
+            }
             skills.set(dbSkills);
         } else {
             seedFromClasspath(classpathSkills);
@@ -97,6 +106,37 @@ public class SkillCatalog {
             log.info("技能已从 classpath 种子到 DB: {}", dbSkills.stream()
                     .map(Skill::name).collect(Collectors.joining(", ")));
         }
+    }
+
+    /**
+     * 找出 classpath 有、但 DB 中从未出现过的技能（按名字判断，任何 status 都算已存在）。
+     * <p>
+     * 必须查全部 status：只看 active 会把已被 deactivate 的旧技能当成"缺失"再种一遍，
+     * 撞上 UNIQUE(name, version) 或者把人工停用的技能悄悄拉活。
+     */
+    private List<Skill> findMissingInDb(List<Skill> classpathSkills) {
+        if (jdbc == null || classpathSkills.isEmpty()) {
+            return List.of();
+        }
+        try {
+            List<String> existing = jdbc.queryForList(
+                    "SELECT DISTINCT name FROM agent_skill", String.class);
+            return missingNames(existing, classpathSkills);
+        } catch (RuntimeException e) {
+            log.warn("查询已入库技能名失败，跳过增量种子: {}", e.getMessage());
+            return List.of();
+        }
+    }
+
+    /**
+     * 纯函数：从 classpath 技能里挑出 DB 从未出现过的（按名字）。
+     * 抽出来便于单测，DB 调用留在 {@link #findMissingInDb}。
+     */
+    static List<Skill> missingNames(java.util.Collection<String> existingNames, List<Skill> classpathSkills) {
+        java.util.Set<String> names = new java.util.HashSet<>(existingNames);
+        return classpathSkills.stream()
+                .filter(s -> !names.contains(s.name()))
+                .toList();
     }
 
     // ==================== 运行时查询 ====================
@@ -271,6 +311,10 @@ public class SkillCatalog {
 
     /**
      * 激活指定版本（设为 active + 100% 流量），其他版本不变。
+     * <p>
+     * 保留"多版本并存"语义：灰度依赖同一技能有多行 active
+     * （最小版本 = 基础，最大版本 = 灰度，见 {@code loadFromDb}）。
+     * 需要"全量切换、旧版退出"的场景用 {@link #activateExclusive(String, int, String)}。
      */
     public void activate(String name, int version, String operator) {
         if (jdbc == null) {
@@ -283,6 +327,34 @@ public class SkillCatalog {
         audit(name, version, "activate", operator, "activated v" + version);
         reload();
         log.info("技能 {} v{} 已激活, operator={}", name, version, operator);
+    }
+
+    /**
+     * 互斥激活：把同技能的旧 active 版本全部置为 inactive，只保留这一版。
+     * <p>
+     * 用于"classpath 全量同步"这类语义——此时旧版本不应继续对外提供，
+     * 否则同一技能会同时 active 多版，选择器清单与 {@code byNames} 会拿到重复技能。
+     * 灰度场景不要用这个，用 {@link #activate(String, int, String)}。
+     */
+    public void activateExclusive(String name, int version, String operator) {
+        if (jdbc == null) {
+            throw new IllegalStateException("DB 不可用");
+        }
+        int superseded = jdbc.update(
+                "UPDATE agent_skill SET status = 'inactive', canary_percent = 0 "
+                        + "WHERE name = ? AND version <> ? AND status = 'active'",
+                name, version);
+        jdbc.update(
+                "UPDATE agent_skill SET status = 'active', canary_percent = 100, "
+                        + "activated_at = NOW(3), approver = ? WHERE name = ? AND version = ?",
+                operator, name, version);
+        audit(name, version, "activate", operator,
+                superseded > 0
+                        ? "activated v" + version + " exclusively, deactivated " + superseded + " older active version(s)"
+                        : "activated v" + version);
+        reload();
+        log.info("技能 {} v{} 已互斥激活, operator={}, 旧 active 版本停用 {} 个",
+                name, version, operator, superseded);
     }
 
     /**
@@ -434,7 +506,9 @@ public class SkillCatalog {
                     String.join(",", skill.tools()), null, 0, operator);
             result.put(skill.name(), ver);
             if (activate) {
-                activate(skill.name(), ver, operator);
+                // 全量同步语义：classpath 是唯一真相，旧版本必须退出 active，
+                // 否则同一技能多版本并存，选择器清单出现重复技能（实测一次同步后 active 从 7 变 13）
+                activateExclusive(skill.name(), ver, operator);
             }
         }
         return result;
