@@ -92,16 +92,19 @@ public class RagDocumentAdminService {
         if (bytes.length > maxUploadBytes) {
             throw new BizException("文件大小 " + mb(bytes.length) + "MB 超过上限 " + mb(maxUploadBytes) + "MB");
         }
-        if (req.filename() == null || req.filename().isBlank()) {
+        // multipart 文件名修复必须在任何使用之前：Tomcat 按 ISO-8859-1 解 multipart 头部，
+        // 中文文件名会变成乱码并原样存进 title
+        String filename = fixMultipartFilename(req.filename());
+        if (filename == null || filename.isBlank()) {
             throw new BizException("缺少文件名");
         }
-        if (!router.supports(req.filename())) {
+        if (!router.supports(filename)) {
             throw new BizException("不支持的文件类型，当前支持：" + String.join("、", router.supportedExtensions()));
         }
 
-        String title = resolveTitle(req.title(), req.filename());
+        String title = resolveTitle(req.title(), filename);
         String hash = RagIngestionService.sha256(bytes);
-        String format = extensionOf(req.filename());
+        String format = extensionOf(filename);
         String visibility = blankTo(req.visibility(), "all");
         if (!"all".equals(visibility) && !"agent".equals(visibility)) {
             throw new BizException("visibility 只能是 all（客户可见）或 agent（仅坐席可见）");
@@ -120,8 +123,8 @@ public class RagDocumentAdminService {
             pg.jdbc().update("UPDATE rag_document SET status = ?, error_message = NULL, warning = NULL, "
                             + "source_filename = ?, file_format = ?, file_size = ?, uploaded_by = ?, updated_at = now() "
                             + "WHERE id = ?",
-                    STATUS_PROCESSING, req.filename(), format, (long) bytes.length, req.operator(), docId);
-            submit(docId, bytes, req.filename(), title);
+                    STATUS_PROCESSING, filename, format, (long) bytes.length, req.operator(), docId);
+            submit(docId, bytes, filename, title);
             return new UploadResult(docId, title, STATUS_PROCESSING, "已重新提交解析", false);
         }
 
@@ -144,9 +147,9 @@ public class RagDocumentAdminService {
                 blankTo(req.category(), "general"),
                 visibility,
                 req.effectiveFrom(), req.effectiveTo(), hash,
-                STATUS_PROCESSING, req.filename(), format, (long) bytes.length, req.operator()).get(0);
+                STATUS_PROCESSING, filename, format, (long) bytes.length, req.operator()).get(0);
 
-        submit(docId, bytes, req.filename(), title);
+        submit(docId, bytes, filename, title);
         log.info("知识库上传已受理: docId={}, title={}, format={}, size={}KB, operator={}",
                 docId, title, format, bytes.length / 1024, req.operator());
         return new UploadResult(docId, title, STATUS_PROCESSING, "已提交解析，请轮询状态", false);
@@ -300,8 +303,31 @@ public class RagDocumentAdminService {
         return router.supportedExtensions();
     }
 
-    private static String resolveTitle(String title, String filename) {
-        String candidate = title == null || title.isBlank()
+    /**
+     * multipart 文件名编码修复。
+     * <p>
+     * Tomcat 按 ISO-8859-1 解析 multipart 头部，UTF-8 的中文文件名会变成
+     * "每个字节一个 Latin-1 字符"的乱码（{@code 税费指引.md} → {@code ç¨�è´¹æ��å¼•.md}），
+     * 而且会原样存进 {@code title}，检索结果里就全是乱码。
+     * <p>
+     * 判定：原串所有字符都 ≤ 0xFF（说明是字节被逐个当 Latin-1 字符）且按 UTF-8
+     * 重新解释后没有替换字符，才认为是误码并修复；否则原样返回。
+     * 纯 ASCII 文件名重解码后不变，所以这条路径对英文文件名无副作用。
+     */
+    static String fixMultipartFilename(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return raw;
+        }
+        boolean latin1Only = raw.chars().allMatch(c -> c <= 0xFF);
+        if (!latin1Only) {
+            return raw;
+        }
+        String decoded = new String(raw.getBytes(java.nio.charset.StandardCharsets.ISO_8859_1),
+                java.nio.charset.StandardCharsets.UTF_8);
+        return decoded.indexOf('\uFFFD') >= 0 ? raw : decoded;
+    }
+
+    private static String resolveTitle(String title, String filename) {        String candidate = title == null || title.isBlank()
                 ? com.yusijia.houseclientservices.agent.rag.parse.DocumentParser.titleOf(filename)
                 : title.trim();
         return truncate(candidate, MAX_TITLE_LENGTH);

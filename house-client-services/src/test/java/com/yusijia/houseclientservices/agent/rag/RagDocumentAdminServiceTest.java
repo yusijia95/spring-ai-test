@@ -90,4 +90,19 @@ class RagDocumentAdminServiceTest {
         assertEquals(RagIngestionService.sha256(text),
                 RagIngestionService.sha256(text.getBytes(StandardCharsets.UTF_8)));
     }
+
+    @Test
+    void 修复multipart中文文件名乱码() {
+        // Tomcat 按 ISO-8859-1 解 multipart 头部：UTF-8 字节被逐个当成 Latin-1 字符
+        String garbled = new String("税费指引.md".getBytes(StandardCharsets.UTF_8),
+                StandardCharsets.ISO_8859_1);
+        assertEquals("税费指引.md", RagDocumentAdminService.fixMultipartFilename(garbled));
+    }
+
+    @Test
+    void 正常Unicode文件名不被二次转码() {
+        assertEquals("税费指引.md", RagDocumentAdminService.fixMultipartFilename("税费指引.md"));
+        assertEquals("policy.pdf", RagDocumentAdminService.fixMultipartFilename("policy.pdf"));
+        assertEquals(null, RagDocumentAdminService.fixMultipartFilename(null));
+    }
 }
