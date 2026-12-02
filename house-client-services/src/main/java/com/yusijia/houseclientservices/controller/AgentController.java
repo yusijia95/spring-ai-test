@@ -83,7 +83,7 @@ public class AgentController {
                            UserProfileStore userProfileStore,
                            @Value("${agent.chat.model:qwen-max}") String chatModel,
                            @Value("${agent.rag.prefetch.enabled:true}") boolean ragPrefetchEnabled,
-                           @Value("${agent.rag.search.hybrid-sufficient-score:0.55}") double hybridSufficientScore) {
+                           @Value("${agent.rag.search.hybrid-sufficient-score:0.75}") double hybridSufficientScore) {
         this.houseServiceChatClient = houseServiceChatClient;
         this.projectTools = projectTools;
         this.webSearchTools = webSearchTools;
@@ -138,10 +138,14 @@ public class AgentController {
         boolean knowledgeSelected = skills.stream().anyMatch(skill -> "knowledge".equals(skill.name()));
         boolean webSelected = skills.stream().anyMatch(skill -> "web-search".equals(skill.name()));
 
-        // ① 内部知识库前置检索（系统主导）：命中就把片段拼进 prompt，并收回模型自主调用的决策权
+        // ① 内部知识库前置检索（系统主导）
+        // 只要意图涉及知识库<b>或联网</b>就先查内部：选择器把"公积金租房提取额度"这类问题
+        // 判给 web-search 时，若跳过内部检索，就会直接拿外部网页回答内部文档已覆盖的口径。
+        // 代价是联网类问句多一次 embedding（~100ms），换来的是"内部优先"真正生效。
+        boolean internalChecked = ragPrefetchEnabled && (knowledgeSelected || webSelected);
         String knowledge = null;
         double knowledgeTop = 0d;
-        if (ragPrefetchEnabled && knowledgeSelected) {
+        if (internalChecked) {
             List<RagSearchService.ChunkHit> hits = ragTools.retrieve(request.message(), user);
             if (!hits.isEmpty()) {
                 knowledge = ragTools.format(hits);
@@ -152,7 +156,7 @@ public class AgentController {
 
         // ② 决策：内部够权威就跳过联网；内部不足且有 web 需求时补公开信息
         HybridRetrievalPolicy.Decision decision = HybridRetrievalPolicy.decide(
-                knowledgeSelected, knowledge != null, knowledgeTop, webSelected, hybridSufficientScore);
+                internalChecked, knowledge != null, knowledgeTop, webSelected, hybridSufficientScore);
 
         // ③ 外部联网前置检索（系统主导）：沿用原逻辑，规划失败时退回"模型自己调 webSearch"
         String retrieval = null;
@@ -190,7 +194,9 @@ public class AgentController {
         }
         // 检索正文搬去 user 消息后，system 只补纯格式约束（不含正文，安全）
         if (knowledge != null) {
-            systemPrompt = systemPrompt + "\n" + AgentPrompts.knowledgeFormatBlock();
+            // 内部够权威（KNOWLEDGE_ONLY）时明确禁止再联网；HYBRID 才允许用外部补缺口
+            systemPrompt = systemPrompt + "\n"
+                    + AgentPrompts.knowledgeFormatBlock(decision == HybridRetrievalPolicy.Decision.HYBRID);
         }
         if (retrieval != null && !retrieval.isBlank()) {
             systemPrompt = systemPrompt + "\n" + AgentPrompts.retrievalFormatBlock();
@@ -205,6 +211,13 @@ public class AgentController {
                     .toList();
         }
         if (retrieval != null && !retrieval.isBlank()) {
+            toolCallbacks = toolCallbacks.stream()
+                    .filter(callback -> !"webSearch".equals(callback.getToolDefinition().name()))
+                    .toList();
+        }
+        // 内部资料够权威时把联网工具也摘掉：策略已判 KNOWLEDGE_ONLY，留着工具只会有两种结果——
+        // 模型照规矩不调（白占一个工具槽位），或者不照规矩调（外部信息顶替内部口径）
+        if (knowledge != null && decision == HybridRetrievalPolicy.Decision.KNOWLEDGE_ONLY) {
             toolCallbacks = toolCallbacks.stream()
                     .filter(callback -> !"webSearch".equals(callback.getToolDefinition().name()))
                     .toList();

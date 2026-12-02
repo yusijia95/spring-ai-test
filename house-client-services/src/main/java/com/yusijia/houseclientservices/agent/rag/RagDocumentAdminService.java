@@ -327,7 +327,8 @@ public class RagDocumentAdminService {
         return decoded.indexOf('\uFFFD') >= 0 ? raw : decoded;
     }
 
-    private static String resolveTitle(String title, String filename) {        String candidate = title == null || title.isBlank()
+    private static String resolveTitle(String title, String filename) {
+        String candidate = title == null || title.isBlank()
                 ? com.yusijia.houseclientservices.agent.rag.parse.DocumentParser.titleOf(filename)
                 : title.trim();
         return truncate(candidate, MAX_TITLE_LENGTH);

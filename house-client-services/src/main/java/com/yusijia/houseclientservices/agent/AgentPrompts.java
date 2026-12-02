@@ -355,15 +355,23 @@ public final class AgentPrompts {
     /**
      * 内部资料轮的<b>纯格式约束</b>，拼进 system prompt（不含正文）。
      * 与 {@link #knowledgeBlock(String)} 配对：正文进 user，约束进 system。
+     *
+     * @param externalAllowed 本轮是否允许用外部检索结果补缺口：
+     *                        {@code false}（内部资料够权威）时明确禁止联网，
+     *                        {@code true}（混合检索）时允许补缺但要标注来源
      */
-    public static String knowledgeFormatBlock() {
+    public static String knowledgeFormatBlock(boolean externalAllowed) {
+        String externalRule = externalAllowed
+                ? "内部资料未覆盖的部分，可以参考本轮提供的外部检索结果补充，并注明是外部信息；"
+                + "不得用外部信息顶替公司口径。"
+                : "本轮不要调用联网检索工具（webSearch），也不得用外部网页或常识顶替公司口径。";
         return """
                 ## 本轮内部资料说明
                 系统已从公司知识库检索到内部资料并作为独立消息提供；本轮 searchKnowledge 工具不可用。
                 回答时：只依据内部资料作答，不要凭记忆补充数字、条款或口径；
                 每条结论后用 [1][2] 标注对应内部资料编号；文末列出引用的文档名。
-                资料未覆盖的部分，如实说明"内部资料未涵盖"并建议联系置业顾问核实，
-                不得用外部信息或常识顶替公司口径。
-                """;
+                资料未覆盖的部分，如实说明"内部资料未涵盖"并建议联系置业顾问核实。
+                %s
+                """.formatted(externalRule);
     }
 }

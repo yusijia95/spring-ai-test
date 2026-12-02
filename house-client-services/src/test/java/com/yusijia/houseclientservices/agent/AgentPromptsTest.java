@@ -116,6 +116,23 @@ class AgentPromptsTest {
         assertTrue(AgentPrompts.COMMON.contains("未获客户明确确认"), "铁律要限制未确认时的写操作");
     }
 
+    @Test
+    void 内部资料够权威时禁止再联网() {
+        String block = AgentPrompts.knowledgeFormatBlock(false);
+        assertTrue(block.contains("searchKnowledge 工具不可用"), block);
+        assertTrue(block.contains("不要调用联网检索工具"), block);
+        assertTrue(block.contains("不得用外部网页或常识顶替公司口径"), block);
+    }
+
+    @Test
+    void 混合检索时允许外部补缺但要有标注() {
+        String block = AgentPrompts.knowledgeFormatBlock(true);
+        assertTrue(block.contains("可以参考本轮提供的外部检索结果补充"), block);
+        assertTrue(block.contains("注明是外部信息"), block);
+        assertTrue(block.contains("不得用外部信息顶替公司口径"), block);
+        assertFalse(block.contains("不要调用联网检索工具"), "混合检索不能禁止联网");
+    }
+
     private static int countOccurrences(String text, String token) {
         int count = 0;
         int index = text.indexOf(token);
