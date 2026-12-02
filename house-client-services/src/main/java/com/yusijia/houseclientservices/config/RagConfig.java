@@ -6,7 +6,9 @@ import com.alibaba.cloud.ai.dashscope.embedding.DashScopeEmbeddingOptions;
 import com.yusijia.houseclientservices.agent.rag.RagDocumentAdminService;
 import com.yusijia.houseclientservices.agent.rag.RagIngestionService;
 import com.yusijia.houseclientservices.agent.rag.RagSearchService;
+import com.yusijia.houseclientservices.agent.rag.parse.DashScopeImageTextExtractor;
 import com.yusijia.houseclientservices.agent.rag.parse.DocumentParserRouter;
+import com.yusijia.houseclientservices.agent.rag.parse.ImageTextExtractor;
 import com.yusijia.houseclientservices.db.PostgresDataSource;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -47,6 +49,25 @@ public class RagConfig {
                 .build();
         log.info("RAG embedding 模型: {} ({} 维)", model, dimensions);
         return new DashScopeEmbeddingModel(api, MetadataMode.ALL, options);
+    }
+
+    /**
+     * 图片文字识别（OCR）。
+     * <p>
+     * 复用对话用的 DashScope Key（{@code ALI_BAILIAN_KEY}），模型默认 {@code qwen-vl-ocr}：
+     * 它是专门的 OCR 模型，比通用 qwen-vl-max 便宜且不啰嗦（不会加"图片内容如下"）。
+     * <p>
+     * Key 缺失时返回的实现 {@code isAvailable()=false}，图片上传会以"识别未启用"失败，
+     * 但文本/PDF/Office 上传完全不受影响——旁路能力不能因为少一个 Key 就起不来。
+     */
+    @Bean
+    public ImageTextExtractor imageTextExtractor(
+            @Value("${agent.rag.ocr.api-key:${spring.ai.dashscope.api-key:}}") String apiKey,
+            @Value("${agent.rag.ocr.url:https://dashscope.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation}") String url,
+            @Value("${agent.rag.ocr.model:qwen-vl-ocr}") String model,
+            @Value("${agent.rag.ocr.timeout-seconds:90}") int timeoutSeconds) {
+        log.info("RAG 图片 OCR: 模型={}, 启用={}", model, apiKey != null && !apiKey.isBlank());
+        return new DashScopeImageTextExtractor(apiKey, url, model, timeoutSeconds);
     }
 
     /**

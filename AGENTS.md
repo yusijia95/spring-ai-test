@@ -92,6 +92,20 @@ Redis 记忆可用: PONG
 > 摘要模型默认 `qwen-turbo`，免费额度打满会 `HTTP 429 Throttling.RateQuota`。
 > 这时压缩恒走降级分支，验证成功路径可临时 `$env:AGENT_DIGEST_MODEL="qwen-plus"` 再启动。
 
+#### 用例5: 知识库上传（文本 / Office / PDF / 图片 OCR）
+- 登录：`POST /api/auth/login` body `{"username":"agent1"}`（客户 `customer1` 上传应 403）
+- 上传：`curl.exe -F "file=@<路径>" -F "category=policy" -F "visibility=all"`
+  `POST /api/agent/knowledge/documents`，带 `Authorization: Bearer <token>`
+- 预期：202 + `status=processing`；数秒后 `GET /api/agent/knowledge/documents` 变 `active` 且有切片数
+- 图片（png/jpg/webp/bmp/gif）：走 `qwen-vl-ocr`，日志 `图片 OCR 完成: 模型=qwen-vl-ocr, ... 文字=N字`；
+  >4MB 的图先压缩（长边 1600、转 JPEG），日志里"原图=…KB, 送识别=…KB"应显著变小
+- 失败路径：扫描件 PDF → `failed` + "未提取到文本层"；无文字图片 → `failed` + "未识别到文字"；
+  不支持的扩展名 → 400
+- 检索验证：`{"conversationId":"verify-kb","message":"公司公积金提取政策里，租房提取额度上限是多少？"}`
+  预期日志 `retrieve(prefetch) ... hits=N`、`混合检索决策=KNOWLEDGE_ONLY`，答案引用《文档标题》
+  > 问句里带"公司/我们/内部"更容易命中 `knowledge` 技能；不带限定词时技能选择器可能选 `web-search`，
+  > 此时不会做内部前置检索（已知限制，见 D 批记录）
+
 
 ### 停止
 

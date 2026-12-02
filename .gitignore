@@ -38,4 +38,6 @@ build/
 ### 本地运行产物（启动日志、依赖 classpath、Vite dev 输出）###
 run*.log
 vite-dev.log
+mvn-out.log
+mvn-err.log
 house-client-services/cp.txt
