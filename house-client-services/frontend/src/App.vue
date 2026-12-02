@@ -175,6 +175,8 @@ async function logout() {
   input.value = ''
   localStorage.removeItem('agent.token')
   localStorage.removeItem(CURRENT_KEY)
+  closeKnowledge()
+  knowledgeDocs.value = []
 }
 
 // Drawer state
@@ -590,6 +592,186 @@ function handleKeydown(e) {
   }
 }
 
+// ---- 知识库（RAG 文档管理，仅坐席：rag:knowledge:write）----
+// 上传是异步的：接口只回 processing，前端轮询列表直到 active/failed。
+const knowledgeOpen = ref(false)
+const knowledgeDocs = ref([])
+const knowledgeLoading = ref(false)
+const knowledgeError = ref('')
+const knowledgeUploading = ref(false)
+const knowledgeDragOver = ref(false)
+const knowledgeFormats = ref([])
+const knowledgeCategory = ref('policy')
+const knowledgeVisibility = ref('all')
+const knowledgeEffectiveFrom = ref('')
+const knowledgeEffectiveTo = ref('')
+const knowledgeFileInput = ref(null)
+let knowledgeTimer = null
+
+const KNOWLEDGE_STATUS = {
+  processing: { text: '解析中', cls: 'kb-processing' },
+  active: { text: '已生效', cls: 'kb-active' },
+  failed: { text: '失败', cls: 'kb-failed' },
+  archived: { text: '已归档', cls: 'kb-archived' },
+}
+
+function knowledgeStatus(status) {
+  return KNOWLEDGE_STATUS[status] || { text: status || '未知', cls: 'kb-archived' }
+}
+
+/** accept 属性：从后端解析器注册表拿，避免"后端支持了前端不让选" */
+function knowledgeAccept() {
+  return knowledgeFormats.value.map((ext) => `.${ext}`).join(',')
+}
+
+async function openKnowledge() {
+  knowledgeOpen.value = true
+  await Promise.all([loadKnowledgeFormats(), loadKnowledgeDocs()])
+  startKnowledgePolling()
+}
+
+function closeKnowledge() {
+  knowledgeOpen.value = false
+  stopKnowledgePolling()
+}
+
+function startKnowledgePolling() {
+  stopKnowledgePolling()
+  knowledgeTimer = setInterval(() => {
+    // 只有存在解析中的文档才轮询，全部落定后自动停
+    if (knowledgeDocs.value.some((doc) => doc.status === 'processing')) {
+      loadKnowledgeDocs()
+    }
+  }, 2500)
+}
+
+function stopKnowledgePolling() {
+  if (knowledgeTimer) {
+    clearInterval(knowledgeTimer)
+    knowledgeTimer = null
+  }
+}
+
+async function loadKnowledgeFormats() {
+  if (!token.value) return
+  try {
+    const response = await fetch('/api/agent/knowledge/formats', { headers: authHeaders() })
+    if (response.ok) {
+      knowledgeFormats.value = (await response.json()).extensions || []
+    }
+  } catch (error) {
+    // 格式清单拿不到不影响上传（后端会兜底拒绝不支持的类型）
+  }
+}
+
+async function loadKnowledgeDocs() {
+  if (!token.value) return
+  knowledgeLoading.value = true
+  try {
+    const response = await fetch('/api/agent/knowledge/documents?limit=100', { headers: authHeaders() })
+    if (response.status === 403) {
+      knowledgeDocs.value = []
+      knowledgeError.value = '当前角色无知识库管理权限（仅坐席可用）'
+      return
+    }
+    if (!response.ok) {
+      knowledgeError.value = '加载知识库失败'
+      return
+    }
+    knowledgeError.value = ''
+    knowledgeDocs.value = await response.json()
+  } catch (error) {
+    knowledgeError.value = '无法连接后端服务'
+  } finally {
+    knowledgeLoading.value = false
+  }
+}
+
+function pickKnowledgeFiles() {
+  if (!knowledgeUploading.value) knowledgeFileInput.value?.click()
+}
+
+function onKnowledgeDrop(event) {
+  knowledgeDragOver.value = false
+  uploadKnowledgeFiles(event.dataTransfer?.files)
+}
+
+function onKnowledgeFileChange(event) {
+  uploadKnowledgeFiles(event.target.files)
+  event.target.value = ''
+}
+
+async function uploadKnowledgeFiles(fileList) {
+  if (!token.value || !fileList || fileList.length === 0) return
+  knowledgeUploading.value = true
+  knowledgeError.value = ''
+  const failures = []
+  // 串行上传：后端并发入库只有 2 个线程，一次性并发提交只会把队列打满
+  for (const file of Array.from(fileList)) {
+    const form = new FormData()
+    form.append('file', file)
+    form.append('category', knowledgeCategory.value)
+    form.append('visibility', knowledgeVisibility.value)
+    if (knowledgeEffectiveFrom.value) form.append('effectiveFrom', knowledgeEffectiveFrom.value)
+    if (knowledgeEffectiveTo.value) form.append('effectiveTo', knowledgeEffectiveTo.value)
+    try {
+      const response = await fetch('/api/agent/knowledge/documents', {
+        method: 'POST',
+        headers: authHeaders(),
+        body: form,
+      })
+      if (!response.ok) {
+        const data = await response.json().catch(() => ({}))
+        failures.push(`${file.name}：${data.error || `HTTP ${response.status}`}`)
+      }
+    } catch (error) {
+      failures.push(`${file.name}：网络错误`)
+    }
+  }
+  knowledgeUploading.value = false
+  if (failures.length) knowledgeError.value = failures.join('；')
+  await loadKnowledgeDocs()
+  startKnowledgePolling()
+}
+
+async function archiveKnowledgeDoc(doc) {
+  if (!token.value) return
+  if (!window.confirm(`归档《${doc.title}》？归档后不再参与检索，切片会被删除。`)) return
+  try {
+    await fetch(`/api/agent/knowledge/documents/${doc.id}`, {
+      method: 'DELETE',
+      headers: authHeaders(),
+    })
+  } catch (error) {
+    // 归档失败时保留当前列表，用户可再点一次
+  }
+  await loadKnowledgeDocs()
+}
+
+async function reindexKnowledgeDoc(doc) {
+  if (!token.value) return
+  try {
+    const response = await fetch(`/api/agent/knowledge/documents/${doc.id}/reindex`, {
+      method: 'POST',
+      headers: authHeaders(),
+    })
+    if (!response.ok) {
+      const data = await response.json().catch(() => ({}))
+      knowledgeError.value = data.error || '重建向量失败'
+    }
+  } catch (error) {
+    knowledgeError.value = '重建向量失败'
+  }
+  await loadKnowledgeDocs()
+}
+
+function formatFileSize(bytes) {
+  if (!bytes) return '-'
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
+  return `${(bytes / 1024 / 1024).toFixed(1)} MB`
+}
+
 onMounted(async () => {
   window.addEventListener('keydown', handleKeydown)
   // 有本地 token 先校验，避免过期 token 让列表一直报"登录已过期"
@@ -617,6 +799,7 @@ onMounted(async () => {
 
 onUnmounted(() => {
   window.removeEventListener('keydown', handleKeydown)
+  stopKnowledgePolling()
 })
 </script>
 
@@ -653,6 +836,18 @@ onUnmounted(() => {
               <path d="M21.5 12a10 10 0 0 1-17.5 6.5"/>
             </svg>
             刷新
+          </button>
+          <button
+            v-if="authUser && authUser.role === 'agent'"
+            type="button"
+            class="btn-refresh"
+            @click="openKnowledge"
+          >
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/>
+              <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/>
+            </svg>
+            知识库
           </button>
           <button
             ref="toggleBtn"
@@ -743,7 +938,7 @@ onUnmounted(() => {
 
   <!-- Drawer 抽屉：Teleport 到 body -->
   <Teleport to="body">
-    <Transition name="overlay">
+    <Transition name="overlay" :duration="240">
       <!-- 半透明遮罩 -->
       <div
         v-if="drawerOpen"
@@ -753,7 +948,7 @@ onUnmounted(() => {
       />
     </Transition>
 
-    <Transition name="drawer-slide">
+    <Transition name="drawer-slide" :duration="240">
       <!-- 滑出抽屉 -->
       <aside
         v-if="drawerOpen"
@@ -938,6 +1133,126 @@ onUnmounted(() => {
             {{ sending ? '办理中' : '发送' }}
           </button>
         </form>
+      </aside>
+    </Transition>
+
+    <!-- 知识库抽屉（仅坐席）：上传 + 状态轮询 + 归档/重建 -->
+    <Transition name="overlay" :duration="240">
+      <div v-if="knowledgeOpen" class="drawer-overlay kb-overlay" @click="closeKnowledge" />
+    </Transition>
+
+    <Transition name="drawer-slide" :duration="240">
+      <aside
+        v-if="knowledgeOpen"
+        class="kb-drawer"
+        role="dialog"
+        aria-modal="true"
+        aria-label="知识库管理"
+      >
+        <header class="kb-header">
+          <h2>知识库</h2>
+          <div class="kb-header-actions">
+            <button type="button" class="btn-refresh" @click="loadKnowledgeDocs">刷新</button>
+            <button type="button" class="kb-close" @click="closeKnowledge" aria-label="关闭知识库">×</button>
+          </div>
+        </header>
+
+        <div class="kb-body">
+          <!-- 上传区：拖拽或点击选择 -->
+          <div
+            class="kb-drop"
+            :class="{ 'kb-drop-over': knowledgeDragOver, 'kb-drop-busy': knowledgeUploading }"
+            @click="pickKnowledgeFiles"
+            @dragover.prevent="knowledgeDragOver = true"
+            @dragleave.prevent="knowledgeDragOver = false"
+            @drop.prevent="onKnowledgeDrop"
+          >
+            <input
+              ref="knowledgeFileInput"
+              type="file"
+              multiple
+              :accept="knowledgeAccept()"
+              hidden
+              @change="onKnowledgeFileChange"
+            />
+            <p v-if="knowledgeUploading">上传中，解析入库需要几秒…</p>
+            <template v-else>
+              <p>拖拽文件到此处，或点击选择</p>
+              <span>支持 {{ knowledgeFormats.join(' / ') || 'md / txt / pdf / docx / xlsx / pptx' }}，单文件 ≤ 20MB</span>
+            </template>
+          </div>
+
+          <!-- 上传参数 -->
+          <div class="kb-options">
+            <label>
+              分类
+              <select v-model="knowledgeCategory">
+                <option value="policy">政策法规</option>
+                <option value="faq">常见问答</option>
+                <option value="manual">操作手册</option>
+                <option value="general">通用</option>
+              </select>
+            </label>
+            <label>
+              可见范围
+              <select v-model="knowledgeVisibility">
+                <option value="all">客户与坐席</option>
+                <option value="agent">仅坐席</option>
+              </select>
+            </label>
+            <label>
+              生效起（可选）
+              <input v-model="knowledgeEffectiveFrom" type="date" />
+            </label>
+            <label>
+              生效止（可选）
+              <input v-model="knowledgeEffectiveTo" type="date" />
+            </label>
+          </div>
+
+          <p v-if="knowledgeError" class="kb-error">{{ knowledgeError }}</p>
+
+          <!-- 文档列表 -->
+          <div v-if="knowledgeLoading && knowledgeDocs.length === 0" class="kb-empty">加载中…</div>
+          <div v-else-if="knowledgeDocs.length === 0" class="kb-empty">还没有文档，先上传一份</div>
+          <ul v-else class="kb-list">
+            <li v-for="doc in knowledgeDocs" :key="doc.id" class="kb-item">
+              <div class="kb-item-head">
+                <span class="kb-title" :title="doc.title">{{ doc.title }}</span>
+                <span class="kb-badge" :class="knowledgeStatus(doc.status).cls">
+                  {{ knowledgeStatus(doc.status).text }}
+                </span>
+              </div>
+              <div class="kb-meta">
+                <span>{{ doc.format || '-' }}</span>
+                <span>{{ formatFileSize(doc.fileSize) }}</span>
+                <span>{{ doc.chunkCount }} 切片</span>
+                <span>{{ doc.visibility === 'agent' ? '仅坐席' : '客户可见' }}</span>
+                <span v-if="doc.uploadedBy">{{ doc.uploadedBy }}</span>
+              </div>
+              <p v-if="doc.warning" class="kb-warn">{{ doc.warning }}</p>
+              <p v-if="doc.errorMessage" class="kb-fail">{{ doc.errorMessage }}</p>
+              <div class="kb-actions">
+                <button
+                  v-if="doc.status === 'active'"
+                  type="button"
+                  class="kb-link"
+                  @click="reindexKnowledgeDoc(doc)"
+                >
+                  重建向量
+                </button>
+                <button
+                  v-if="doc.status !== 'archived'"
+                  type="button"
+                  class="kb-link kb-link-danger"
+                  @click="archiveKnowledgeDoc(doc)"
+                >
+                  归档
+                </button>
+              </div>
+            </li>
+          </ul>
+        </div>
       </aside>
     </Transition>
   </Teleport>
@@ -1290,6 +1605,12 @@ onUnmounted(() => {
   transition: opacity 240ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
+/* 离场动画期间不该拦截点击：后台标签页里 CSS 动画可能不推进，
+   元素会停在 leave 状态，透明但仍在最上层 */
+.overlay-leave-active {
+  pointer-events: none;
+}
+
 .overlay-enter-from,
 .overlay-leave-to {
   opacity: 0;
@@ -1314,6 +1635,12 @@ onUnmounted(() => {
 .drawer-slide-enter-active,
 .drawer-slide-leave-active {
   transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1), opacity 240ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* 离场期间不拦截点击：后台标签页里 CSS 动画可能不推进，抽屉会停在
+   translateX(110%) + opacity 0 的状态却仍占着右侧区域 */
+.drawer-slide-leave-active {
+  pointer-events: none;
 }
 
 .drawer-slide-enter-from,
@@ -1815,11 +2142,277 @@ button[type='submit']:disabled {
   cursor: not-allowed;
 }
 
+/* ========== 知识库抽屉（仅坐席） ========== */
+.kb-overlay {
+  /* 高于聊天抽屉：知识库是从列表页直接打开的独立面板 */
+  z-index: 10000;
+}
+
+.kb-drawer {
+  position: fixed;
+  top: 16px;
+  right: 16px;
+  bottom: 16px;
+  width: min(560px, calc(100vw - 32px));
+  background: #fff;
+  border-radius: 14px;
+  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.12), 0 2px 8px rgba(0, 0, 0, 0.08);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  z-index: 10001;
+}
+
+.kb-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 18px 22px 14px;
+  border-bottom: 1px solid #f0f2f5;
+  flex-shrink: 0;
+}
+
+.kb-header h2 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+  color: #1f2937;
+}
+
+.kb-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.kb-close {
+  border: none;
+  background: transparent;
+  color: #888;
+  font-size: 22px;
+  line-height: 1;
+  padding: 2px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s;
+}
+
+.kb-close:hover {
+  background: #f0f2f5;
+  color: #333;
+}
+
+.kb-body {
+  flex: 1;
+  overflow-y: auto;
+  padding: 16px 22px 22px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+/* 上传区 */
+.kb-drop {
+  border: 1.5px dashed #c7d2fe;
+  background: #f8faff;
+  border-radius: 12px;
+  padding: 22px 16px;
+  text-align: center;
+  cursor: pointer;
+  transition: background 0.15s, border-color 0.15s;
+}
+
+.kb-drop:hover {
+  background: #eef2ff;
+  border-color: #818cf8;
+}
+
+.kb-drop-over {
+  background: #e0e7ff;
+  border-color: #4f46e5;
+}
+
+.kb-drop-busy {
+  opacity: 0.7;
+  cursor: progress;
+}
+
+.kb-drop p {
+  margin: 0 0 6px;
+  font-size: 14px;
+  font-weight: 500;
+  color: #374151;
+}
+
+.kb-drop span {
+  font-size: 12px;
+  color: #9ca3af;
+}
+
+/* 上传参数 */
+.kb-options {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.kb-options label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  color: #6b7280;
+}
+
+.kb-options select,
+.kb-options input {
+  border: 1px solid #e5e7eb;
+  border-radius: 8px;
+  padding: 6px 8px;
+  font-size: 13px;
+  font-family: inherit;
+  color: #374151;
+  background: #fff;
+}
+
+.kb-error {
+  margin: 0;
+  font-size: 13px;
+  color: #b91c1c;
+  background: #fef2f2;
+  border-radius: 8px;
+  padding: 8px 10px;
+}
+
+.kb-empty {
+  text-align: center;
+  color: #9ca3af;
+  font-size: 13px;
+  padding: 24px 0;
+}
+
+/* 文档列表 */
+.kb-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.kb-item {
+  border: 1px solid #eef0f4;
+  border-radius: 10px;
+  padding: 12px 14px;
+  background: #fff;
+}
+
+.kb-item-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.kb-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: #1f2937;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kb-badge {
+  flex-shrink: 0;
+  font-size: 11px;
+  font-weight: 500;
+  padding: 2px 8px;
+  border-radius: 999px;
+}
+
+.kb-active {
+  background: #dcfce7;
+  color: #15803d;
+}
+
+.kb-processing {
+  background: #dbeafe;
+  color: #1d4ed8;
+}
+
+.kb-failed {
+  background: #fee2e2;
+  color: #b91c1c;
+}
+
+.kb-archived {
+  background: #f3f4f6;
+  color: #6b7280;
+}
+
+.kb-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 6px;
+  font-size: 12px;
+  color: #9ca3af;
+}
+
+.kb-warn {
+  margin: 8px 0 0;
+  font-size: 12px;
+  color: #b45309;
+  background: #fffbeb;
+  border-radius: 6px;
+  padding: 6px 8px;
+}
+
+.kb-fail {
+  margin: 8px 0 0;
+  font-size: 12px;
+  color: #b91c1c;
+  background: #fef2f2;
+  border-radius: 6px;
+  padding: 6px 8px;
+}
+
+.kb-actions {
+  display: flex;
+  gap: 14px;
+  margin-top: 10px;
+}
+
+.kb-link {
+  border: none;
+  background: none;
+  padding: 0;
+  font-size: 12px;
+  font-family: inherit;
+  color: #2563eb;
+  cursor: pointer;
+}
+
+.kb-link:hover {
+  text-decoration: underline;
+}
+
+.kb-link-danger {
+  color: #b91c1c;
+}
+
 /* ========== Responsive ========== */
 /* 小桌面 / 笔记本：抽屉收窄，避免挤掉左侧列表 */
 @media (max-width: 1280px) {
   .drawer {
     width: min(640px, calc(100vw - 96px));
+  }
+
+  .kb-drawer {
+    width: min(520px, calc(100vw - 64px));
   }
 
   .drawer-header {
@@ -1854,6 +2447,19 @@ button[type='submit']:disabled {
     left: 0;
     width: 100vw;
     border-radius: 0;
+  }
+
+  .kb-drawer {
+    top: 0;
+    right: 0;
+    bottom: 0;
+    left: 0;
+    width: 100vw;
+    border-radius: 0;
+  }
+
+  .kb-options {
+    grid-template-columns: 1fr;
   }
 
   .drawer-header {
