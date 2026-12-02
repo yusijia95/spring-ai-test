@@ -71,6 +71,29 @@ public class PostgresDataSource implements AutoCloseable {
         return available;
     }
 
+    /**
+     * 主动连通性探活。
+     * <p>
+     * 为什么需要它：{@link #available} 是"最近一次 SQL 是否成功"的粘性标记——只要失败过一次就永远是 false，
+     * PG 重启恢复后能力也不会回来，必须重启进程。健康检查用它做两件事：
+     * <ul>
+     *   <li>读侧：探测结果就是依赖现状，而不是历史失败记录；</li>
+     *   <li>写侧：连得上就把标记恢复成 true，故障恢复后不必重启。</li>
+     * </ul>
+     * 只测连通性，不代表表已建好；建表失败时 {@link #execute(String)} 仍会把它打回 false。
+     */
+    public boolean probe() {
+        try (java.sql.Connection connection = dataSource.getConnection()) {
+            boolean ok = connection.isValid(1);
+            this.available = ok;
+            return ok;
+        } catch (java.sql.SQLException | RuntimeException e) {
+            this.available = false;
+            log.debug("PostgreSQL 探活失败({}): {}", poolName, e.getMessage());
+            return false;
+        }
+    }
+
     public String poolName() {
         return poolName;
     }

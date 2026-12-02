@@ -134,6 +134,44 @@ Redis 记忆可用: PONG
   > 同领域文本余弦分数普遍偏高（0.55~0.65 的完全不相关问句很常见），所以 0.55 会把外部问题误判成
   > "内部够权威"。语料规模变化后必须重新标定；R6 评测集就是为此准备（当前未建）。
 
+#### 用例6: 健康检查（多实例 / LB 探针）
+
+两个端点**不需要登录**（LB 探针不会带 token），且都不缓存（`Cache-Control: no-store`）。
+
+```powershell
+curl.exe -s -i http://127.0.0.1:8085/api/health/live     # 200 {"status":"UP","instance":"...","uptimeSeconds":N}
+curl.exe -s -i http://127.0.0.1:8085/api/health/ready    # 200 / 503 + 依赖明细
+```
+
+`/ready` 正常返回（实测）：
+
+```json
+{"state":"UP","instance":"host:8085#pid","uptimeSeconds":9,"checkedAt":"...","checks":[
+ {"name":"mysql","required":true,"state":"UP","detail":"hikari","latencyMs":1},
+ {"name":"redis","required":true,"state":"UP","detail":"PONG","latencyMs":2},
+ {"name":"rag","required":true,"state":"UP","detail":"rag-pg","latencyMs":2},
+ {"name":"chat-digest","required":false,"state":"UP","detail":"chat-digest-pg","latencyMs":4}]}
+```
+
+语义（改必需/旁路用 `agent.health.required.*`）：
+- `live` **不碰任何依赖**——Redis 抖一下不该让 LB 杀进程重启。
+- `ready` 三态：必需依赖（mysql / redis / rag）任一挂 → **503 DOWN**；只有旁路（chat-digest）挂 → **200 DEGRADED**。
+- redis 算必需：会话令牌 + 工作记忆 + 会话状态都在里面，多实例下连不上会拿不到会话、答非所问。
+
+退化验证（不用重启应用，起来后 5 秒内自愈）：
+
+```powershell
+docker compose stop redis   ; curl.exe -s -o NUL -w "%{http_code}" http://127.0.0.1:8085/api/health/ready  # 503
+docker compose start redis  ; curl.exe -s -o NUL -w "%{http_code}" http://127.0.0.1:8085/api/health/ready  # 200
+docker compose stop pgvector ; curl.exe -s -o NUL -w "%{http_code}" http://127.0.0.1:8085/api/health/ready  # 503（rag+chat-digest DOWN）
+docker compose start pgvector                                                                            # 恢复 200
+```
+
+- 实测降级响应：`redis detail="Failed to connect to localhost:6380."`，`rag/chat-digest detail="timeout"（2019ms）`。
+- PG 恢复后 `rag` 自动变回 UP：`PostgresDataSource.probe()` 会清掉粘性失败标记，**不用重启进程**。
+- 探针预算 `agent.health.probe-timeout-ms=2000`（四路并发，整体实测约 2.2s）；依赖挂掉时探针不会拖到 Hikari 的 30s。
+- LB 建议：liveness 10s / readiness 5s，连续 3 次失败再摘，避免依赖抖动导致整集群抖动。
+
 
 ### 停止
 
