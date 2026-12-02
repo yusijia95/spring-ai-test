@@ -32,6 +32,17 @@ public class GlobalExceptionHandler {
         return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(Map.of("error", e.getMessage()));
     }
 
+    /**
+     * 文档解析失败属于"用户传的文件有问题"，不是服务端错误，回 400 + 可操作文案。
+     * 典型：加密 PDF、.doc 改了后缀、扫描件没有文字层。
+     */
+    @ExceptionHandler(com.yusijia.houseclientservices.agent.rag.parse.DocumentParseException.class)
+    public ResponseEntity<Map<String, String>> parseFailed(
+            com.yusijia.houseclientservices.agent.rag.parse.DocumentParseException e) {
+        log.info("文档解析失败: {}", e.userMessage());
+        return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(Map.of("error", e.userMessage()));
+    }
+
     @ExceptionHandler(Exception.class)
     public ResponseEntity<Map<String, String>> other(Exception e) {
         log.error("未处理异常", e);

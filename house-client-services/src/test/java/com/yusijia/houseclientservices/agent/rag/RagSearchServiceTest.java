@@ -92,14 +92,26 @@ class RagSearchServiceTest {
         assertEquals(3, hits.get(2).index());
         assertEquals(0.8, hits.get(1).score(), 1e-9);
         assertEquals("p2", hits.get(1).headingPath());
-        assertEquals(5, svc.lastLimit);
+        // SQL 取数放大 4 倍：topK=5 → 拉 20 条，阈值过滤后才不会缺额
+        assertEquals(20, svc.lastLimit);
     }
 
     @Test
     void 拿不到topK用默认值() {
         FakeSearchService svc = new FakeSearchService(List.of(), 0.35);
         svc.search("q", "customer", 0);
-        assertEquals(8, svc.lastLimit);
+        assertEquals(32, svc.lastLimit);
+    }
+
+    @Test
+    void 命中数不超过topK() {
+        // SQL 多取 4 倍，但返回给模型的最多 topK 条
+        FakeSearchService svc = new FakeSearchService(List.of(
+                row("A", "policy", "p1", "c1", 0.9),
+                row("B", "policy", "p2", "c2", 0.8),
+                row("C", "policy", "p3", "c3", 0.7),
+                row("D", "policy", "p4", "c4", 0.6)), 0.35);
+        assertEquals(2, svc.search("q", "agent", 2).size());
     }
 
     @Test
@@ -141,6 +153,8 @@ class RagSearchServiceTest {
                 "src/main/java/com/yusijia/houseclientservices/agent/rag/RagSearchService.java");
         if (src.toFile().exists()) {
             String text = java.nio.file.Files.readString(src, java.nio.charset.StandardCharsets.UTF_8);
+            assertTrue(text.contains("d.effective_from IS NULL OR d.effective_from <= CURRENT_DATE"),
+                    "SQL 必须过滤尚未生效的文档");
             assertTrue(text.contains("d.effective_to IS NULL OR d.effective_to >= CURRENT_DATE"),
                     "SQL 必须过滤过期文档");
             assertTrue(text.contains("d.status = 'active'"), "SQL 必须只查 active 文档");

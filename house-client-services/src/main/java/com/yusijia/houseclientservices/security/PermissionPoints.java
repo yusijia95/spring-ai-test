@@ -82,4 +82,14 @@ public final class PermissionPoints {
      * 只对坐席检索可见（RagSearchService 的 SQL 过滤），客户永远查不到。
      */
     public static final String RAG_KNOWLEDGE_SEARCH = "rag:knowledge:search";
+
+    /**
+     * 维护知识库文档（上传/归档/重建索引，仅坐席）。
+     * <p>
+     * 与检索权限分开的理由：检索是"读公司口径"，任何登录用户都该有；
+     * 写入等于"改公司口径"，一旦被客户自助修改，答案的可信度就没了。
+     * 这不是数据范围问题（没有"客户只能改自己的文档"这种语义），
+     * 所以用权限点硬隔离，而不是 DataScope。
+     */
+    public static final String RAG_KNOWLEDGE_WRITE = "rag:knowledge:write";
 }

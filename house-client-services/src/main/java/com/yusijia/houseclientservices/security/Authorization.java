@@ -55,7 +55,9 @@ public final class Authorization {
             PermissionPoints.SUBSCRIPTION_CREATE,
             PermissionPoints.SUBSCRIPTION_CANCEL,
             PermissionPoints.AUDIT_READ,
-            PermissionPoints.RAG_KNOWLEDGE_SEARCH
+            PermissionPoints.RAG_KNOWLEDGE_SEARCH,
+            // 知识库写入只给坐席：客户能改公司口径的话，RAG 答案就没有可信度了
+            PermissionPoints.RAG_KNOWLEDGE_WRITE
     );
 
     private Authorization() {

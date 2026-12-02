@@ -11,6 +11,7 @@ import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Map;
 
 /**
  * RAG 入库 pipeline：Markdown 文档 → 切分（带标题路径）→ 向量化 → 幂等 upsert。
@@ -110,6 +111,95 @@ public class RagIngestionService {
             pg.jdbc().update("DELETE FROM rag_document WHERE id = ?", docId);
         } catch (RuntimeException e) {
             log.warn("RAG 回滚失败: docId={}, error={}", docId, e.getMessage());
+        }
+    }
+
+    // ==================== 上传入口（异步）专用 ====================
+
+    /**
+     * 把解析后的文本写入<b>已存在</b>的文档行（上传流程里 document 由管理服务先建成
+     * {@code processing}，解析完成后再回填内容）。
+     * <p>
+     * 与 {@link #ingestMarkdown} 的分工：后者是"整篇文档"语义（自己建行、自己 archive 旧版本），
+     * 前者是"行已存在，只写切片"，因为上传接口必须在解析前就返回 docId 给前端轮询。
+     * <p>
+     * 顺序很关键：<b>先 embed 再删旧 chunk</b>。反过来一旦 embed 失败（429/超时是常态），
+     * 旧内容已经被删掉，这篇文档就从知识库里凭空消失了。
+     *
+     * @return 写入的切片数；文本为空返回 0；PG 不可用或失败返回 -1
+     */
+    public int replaceDocumentContent(long docId, String markdown) {
+        if (!isAvailable() || !hasText(markdown)) {
+            return -1;
+        }
+        List<Chunk> chunks = chunkMarkdown(markdown, maxChars, overlapChars);
+        if (chunks.isEmpty()) {
+            return 0;
+        }
+        List<String> texts = new ArrayList<>(chunks.size());
+        for (Chunk chunk : chunks) {
+            texts.add(chunk.content());
+        }
+        List<float[]> vectors;
+        try {
+            vectors = embeddingModel.embed(texts);
+        } catch (RuntimeException e) {
+            log.warn("RAG 写入失败（embedding 异常）: docId={}, error={}", docId, e.getMessage());
+            return -1;
+        }
+        try {
+            pg.jdbc().update("DELETE FROM rag_chunk WHERE document_id = ?", docId);
+            for (int i = 0; i < chunks.size(); i++) {
+                pg.jdbc().update(
+                        "INSERT INTO rag_chunk (document_id, chunk_no, heading_path, content, embedding) "
+                                + "VALUES (?, ?, ?, ?, ?::vector)",
+                        docId, i + 1, chunks.get(i).headingPath(), chunks.get(i).content(),
+                        toVectorLiteral(vectors.get(i)));
+            }
+            pg.jdbc().update(
+                    "UPDATE rag_document SET chunk_count = ?, updated_at = now() WHERE id = ?",
+                    chunks.size(), docId);
+            log.info("RAG 写入完成: docId={}, 切片={}", docId, chunks.size());
+            return chunks.size();
+        } catch (RuntimeException e) {
+            log.warn("RAG 写入失败: docId={}, error={}", docId, e.getMessage());
+            return -1;
+        }
+    }
+
+    /**
+     * 重建一篇文档的向量：用已有切片原文重新 embed，<b>不重新解析</b>。
+     * <p>
+     * 适用场景只有一个——换 embedding 模型/维度。原始文件不入库（只存切片），
+     * 所以"重新解析"必须重新上传，不能靠这个方法。
+     *
+     * @return 重建的切片数；没有切片返回 0；失败返回 -1
+     */
+    public int reindexEmbeddings(long docId) {
+        if (!isAvailable()) {
+            return -1;
+        }
+        try {
+            List<Map<String, Object>> rows = pg.jdbc().queryForList(
+                    "SELECT chunk_no, content FROM rag_chunk WHERE document_id = ? ORDER BY chunk_no", docId);
+            if (rows.isEmpty()) {
+                return 0;
+            }
+            List<String> texts = new ArrayList<>(rows.size());
+            for (Map<String, Object> row : rows) {
+                texts.add(String.valueOf(row.get("content")));
+            }
+            List<float[]> vectors = embeddingModel.embed(texts);
+            for (int i = 0; i < rows.size(); i++) {
+                pg.jdbc().update("UPDATE rag_chunk SET embedding = ?::vector WHERE document_id = ? AND chunk_no = ?",
+                        toVectorLiteral(vectors.get(i)), docId, ((Number) rows.get(i).get("chunk_no")).intValue());
+            }
+            pg.jdbc().update("UPDATE rag_document SET updated_at = now() WHERE id = ?", docId);
+            log.info("RAG 向量重建完成: docId={}, 切片={}", docId, rows.size());
+            return rows.size();
+        } catch (RuntimeException e) {
+            log.warn("RAG 向量重建失败: docId={}, error={}", docId, e.getMessage());
+            return -1;
         }
     }
 
@@ -246,12 +336,16 @@ public class RagIngestionService {
     }
 
     static String sha256(String input) {
+        return sha256(input.getBytes(StandardCharsets.UTF_8));
+    }
+
+    /** 文件字节的哈希（上传幂等用；与文本哈希分开，避免把二进制当 UTF-8 读） */
+    static String sha256(byte[] bytes) {
         try {
             MessageDigest digest = MessageDigest.getInstance("SHA-256");
-            byte[] bytes = digest.digest(input.getBytes(StandardCharsets.UTF_8));
-            return HexFormat.of().formatHex(bytes);
+            return HexFormat.of().formatHex(digest.digest(bytes));
         } catch (Exception e) {
-            return Integer.toHexString(input.hashCode());
+            return Integer.toHexString(java.util.Arrays.hashCode(bytes));
         }
     }
 

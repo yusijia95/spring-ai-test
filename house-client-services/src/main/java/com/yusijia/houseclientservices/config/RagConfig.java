@@ -3,16 +3,22 @@ package com.yusijia.houseclientservices.config;
 import com.alibaba.cloud.ai.dashscope.api.DashScopeApi;
 import com.alibaba.cloud.ai.dashscope.embedding.DashScopeEmbeddingModel;
 import com.alibaba.cloud.ai.dashscope.embedding.DashScopeEmbeddingOptions;
+import com.yusijia.houseclientservices.agent.rag.RagDocumentAdminService;
 import com.yusijia.houseclientservices.agent.rag.RagIngestionService;
 import com.yusijia.houseclientservices.agent.rag.RagSearchService;
+import com.yusijia.houseclientservices.agent.rag.parse.DocumentParserRouter;
 import com.yusijia.houseclientservices.db.PostgresDataSource;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.ai.document.MetadataMode;
 import org.springframework.ai.embedding.EmbeddingModel;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
+
+import java.util.concurrent.ThreadPoolExecutor;
 
 /**
  * RAG 知识库装配（#8）。
@@ -71,5 +77,44 @@ public class RagConfig {
             @Value("${agent.rag.chunk.max-chars:800}") int maxChars,
             @Value("${agent.rag.chunk.overlap-chars:100}") int overlapChars) {
         return new RagIngestionService(ragPostgresDataSource, ragEmbeddingModel, maxChars, overlapChars);
+    }
+
+    /**
+     * 知识库异步入库线程池。
+     * <p>
+     * 与画像提取的池子刻意分开：上传是用户显式操作，队列满要<b>报错</b>而不是静默丢弃
+     * （{@code AbortPolicy}），否则用户以为文档进去了，其实任务被扔了。
+     * 线程数默认 2：embedding 调用是 IO 等待为主，并发再高只会撞 DashScope 限流。
+     */
+    @Bean
+    public ThreadPoolTaskExecutor ragIngestExecutor(
+            @Value("${agent.rag.upload.threads:2}") int threads,
+            @Value("${agent.rag.upload.queue:32}") int queue) {
+        ThreadPoolTaskExecutor executor = new ThreadPoolTaskExecutor();
+        executor.setCorePoolSize(Math.max(threads, 1));
+        executor.setMaxPoolSize(Math.max(threads, 1));
+        executor.setQueueCapacity(Math.max(queue, 1));
+        executor.setRejectedExecutionHandler(new ThreadPoolExecutor.AbortPolicy());
+        executor.setThreadNamePrefix("rag-ingest-");
+        executor.setWaitForTasksToCompleteOnShutdown(false);
+        executor.initialize();
+        return executor;
+    }
+
+    /**
+     * 知识库文档管理（上传/列表/归档/重建向量）。
+     * <p>
+     * 解析器从 {@link DocumentParserRouter} 拿（{@code List<DocumentParser>} 自动注入），
+     * 新增格式只需加一个 {@code @Component}，这里不用改。
+     */
+    @Bean
+    public RagDocumentAdminService ragDocumentAdminService(
+            PostgresDataSource ragPostgresDataSource,
+            RagIngestionService ragIngestionService,
+            DocumentParserRouter documentParserRouter,
+            @Qualifier("ragIngestExecutor") ThreadPoolTaskExecutor ragIngestExecutor,
+            @Value("${agent.rag.upload.max-bytes:20971520}") long maxUploadBytes) {
+        return new RagDocumentAdminService(ragPostgresDataSource, ragIngestionService,
+                documentParserRouter, ragIngestExecutor, maxUploadBytes);
     }
 }
