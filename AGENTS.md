@@ -32,22 +32,38 @@ $cp = "target\classes;" + (Get-Content cp.txt -Raw).Trim()
 
 | 依赖 | 地址 | 凭据 | 说明 |
 |---|---|---|---|
-| Redis（工作记忆 + 会话状态） | `localhost:6379` db `0` | 无密码 | 容器 `agent-redis`（`redis:8-alpine` + AOF） |
-| PostgreSQL（对话摘要，独立库） | `localhost:5432/agent_memory` | `postgres` / `PostgreSQL` | 容器 `pgvector-db` |
-| MySQL（业务库） | `localhost:3306/springai` | `root` / `mysql` | 脚本 `src/main/resources/db/migration/V*.sql` |
+| Redis（工作记忆 + 会话状态） | `localhost:6380` db `0` | 无密码 | 容器 `agent-redis`（`redis:8-alpine` + AOF） |
+| PostgreSQL（RAG 向量库 + 对话摘要） | `localhost:5432`：库 `agent_rag` / `agent_memory` | `postgres` / `PostgreSQL` | 容器 `pgvector-db`（`pgvector/pgvector:pg17`） |
+| MySQL（业务库） | `localhost:3306/springai` | `root` / `mysql` | 本机原生服务；也可用 compose 的 `mysql` profile |
 
-**端口冲突处理**：本机 `127.0.0.1:6379` 平时还跑着公司的 `redis-server`（需密码 `Bitservice@2025`，
-版本 3.2，不支持多字段 HSET）。跑本服务前**先停公司 redis**，让容器 `agent-redis` 占住 6379；
-需要时可反过来停容器、起公司 redis。若确实要并存，把容器改映射到 6380 并设 `$env:AGENT_REDIS_PORT="6380"`。
-不要复用公司的 `REDIS_HOST` / `REDIS_PORT` / `REDIS_DB` 变量，记忆层用 `AGENT_REDIS_HOST` / `AGENT_REDIS_PORT` / `AGENT_REDIS_DB`。
-
-启动/重启依赖服务：
+一键起停（`docker-compose.yml` 在仓库根）：
 
 ```powershell
-docker start pgvector-db agent-redis
-# 容器不存在时重建
-docker rm -f agent-redis; docker run -d --name agent-redis -p 6379:6379 redis:8-alpine redis-server --appendonly yes
+cd D:\ideaSpace\study\spring-ai-test
+docker compose up -d                    # redis + pgvector（本机常用）
+docker compose ps                       # 等到 health: healthy
+docker compose --profile mysql up -d    # 再加容器 MySQL（3306 空闲时，新环境用）
+docker compose down                     # 停服务，保留数据卷
+docker compose down -v                  # 连数据卷删除 = 清库重置（向量库/摘要/业务数据全没）
 ```
+
+**表结构由谁建**（compose 只负责"服务起来 + 库存在"）：
+
+- `docker/pg-init/01-databases.sql`（仅数据卷为空时执行）：建 `agent_rag`、`agent_memory`，
+  并在 `agent_rag` 里 `CREATE EXTENSION vector`——**应用代码里没有建扩展的语句**，漏了它 RAG 建表会失败。
+- `agent_rag.rag_document` / `rag_chunk` + ivfflat 索引：`RagSearchService` 启动时自建。
+- `agent_memory` 的 `chat_digest` / `chat_message` / `user_profile` / `agent_feedback`：`MemoryConfig` 启动时自建。
+- 业务表：Flyway 启动时跑 `db/migration/V1~V8`；容器 MySQL 只需 `springai` 库存在（`MYSQL_DATABASE` 已建）。
+
+**端口约定**：容器 redis 映射 **6380**，与 `agent.memory.redis.port` 的默认值一致，正常启动**不需要**再设 `AGENT_REDIS_PORT`；
+只有改了 compose 映射（`AGENT_REDIS_PORT`/`PG_PORT`/`MYSQL_PORT` 均可覆盖）才需要同步设。
+本机 `127.0.0.1:6379` 平时跑着公司 `redis-server`（密码 `Bitservice@2025`，3.2 版，不支持多字段 HSET），
+**不要**把记忆层指向它。3306 是本机原生 MySQL，所以 compose 的 mysql 放在 profile 里默认不启动。
+
+已验证（2026-12-02，干净重建）：两容器 healthy；`redis-cli ping`=PONG、`appendonly=yes`；
+`agent_rag`/`agent_memory` 建好、`vector 0.8.7`；应用启动日志 `Redis 记忆可用: PONG` /
+`RAG 知识库已就绪` / `对话摘要库已就绪` 齐全，寒暄用例落 Redis 2 条；
+`--profile mysql`（映射 3307 验证）Flyway 8 条迁移全绿、17 张表、`agent_skill` 7 行种子。
 
 启动日志关键行：
 

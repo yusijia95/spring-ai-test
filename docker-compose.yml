@@ -1,0 +1,87 @@
+# 依赖服务一键启动：Redis（工作记忆 / 会话状态）+ pgvector（RAG 向量库 / 对话摘要库）
+#
+#   docker compose up -d              # 起 redis + pgvector（本机常用，MySQL 用原生的）
+#   docker compose --profile mysql up -d   # 再加上容器 MySQL（3306 需空闲）
+#   docker compose ps                 # 看健康状态
+#   docker compose down               # 停服务，保留数据卷
+#   docker compose down -v            # 连数据卷一起删（等于清库重置）
+#
+# 应用本体不进容器：Spring Boot 用 `java -cp` 启动（见 AGENTS.md），
+# 所以这里没有 app 服务，只有中间件。连接参数与 application.properties 的默认值一致：
+#   Redis      localhost:6380  （AGENT_REDIS_PORT 默认 6380，避开公司 redis 的 6379）
+#   PostgreSQL localhost:5432  postgres/PostgreSQL，库 agent_rag + agent_memory
+#   MySQL      localhost:3306  root/mysql，库 springai（Flyway 在应用启动时建表灌种子）
+name: house-agent
+
+services:
+  redis:
+    image: redis:8-alpine
+    container_name: agent-redis
+    # AOF + 每秒 fsync：工作记忆和会话状态都在这，重启不能丢最近一轮
+    command: ["redis-server", "--appendonly", "yes", "--appendfsync", "everysec"]
+    ports:
+      # 6380 而非 6379：本机 6379 常被公司 redis 占用；与应用 AGENT_REDIS_PORT 默认值一致
+      - "${AGENT_REDIS_PORT:-6380}:6379"
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 3s
+    restart: unless-stopped
+
+  pgvector:
+    image: pgvector/pgvector:pg17
+    container_name: pgvector-db
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: PostgreSQL
+      POSTGRES_DB: postgres
+      TZ: Asia/Shanghai
+    ports:
+      - "${PG_PORT:-5432}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      # 只在数据卷为空（首次启动）时执行：建 agent_rag / agent_memory + 装 vector 扩展
+      - ./docker/pg-init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d postgres"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 5s
+    restart: unless-stopped
+
+  # 本机 3306 已被原生 MySQL 占用，所以放在 mysql profile 里，默认不启动。
+  # 新环境（无原生 MySQL）用：docker compose --profile mysql up -d
+  mysql:
+    image: mysql:8.4
+    container_name: house-mysql
+    profiles: ["mysql"]
+    environment:
+      MYSQL_ROOT_PASSWORD: mysql
+      MYSQL_DATABASE: springai
+      TZ: Asia/Shanghai
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_general_ci
+      - --default-time-zone=+08:00
+    ports:
+      # 端口可覆盖，便于在 3306 已被原生 MySQL 占用时验证容器版（MYSQL_PORT=3307）
+      - "${MYSQL_PORT:-3306}:3306"
+    volumes:
+      - mysql-data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -pmysql --silent"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+      start_period: 20s
+    restart: unless-stopped
+
+volumes:
+  redis-data:
+  pgdata:
+  mysql-data:
