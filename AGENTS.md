@@ -37,7 +37,8 @@ cd D:\ideaSpace\study\spring-ai-test
 .\scripts\regression.ps1                    # 依赖服务 → clean test → 启动 → 健康检查 → 收尾（约 60s）
 .\scripts\regression.ps1 -IncludeChat       # 再加 登录/知识库列表/一轮对话 冒烟（消耗一次 LLM 调用）
 .\scripts\regression.ps1 -RagEval           # 再加 RAG 检索层评测（+40s，需 DashScope embedding）
-.\scripts\regression.ps1 -SkipTests         # 只 clean compile，跳过 299 条单测（改脚本/文档时用）
+.\scripts\regression.ps1 -AnswerEval        # 再加 RAG 答案层评测（+5min，24 次 LLM 调用）
+.\scripts\regression.ps1 -SkipTests         # 只 clean compile，跳过 303 条单测（改脚本/文档时用）
 .\scripts\regression.ps1 -SkipStart         # 只做依赖服务 + 编译 + 单测（CI 用）
 .\scripts\regression.ps1 -KeepRunning       # 结束后保留应用进程，方便手工调
 ```
@@ -237,8 +238,8 @@ docker compose up -d    # 首次：pgvector 必须先起
 ```
 
 `RagEvalRunner` 名字不以 `Test` 结尾，`mvn test` 默认不执行；数据集本身的确定性校验
-（期望文档存在、客户用例不得指向 agent-only / 过期文档、陷阱用例齐全）由 `RagGoldenSetTest`
-覆盖，共 12 条，进 CI。
+（期望文档存在、客户用例不得指向 agent-only / 过期文档、陷阱用例齐全、可答用例必须写要点、
+越权/过期陷阱必须写禁用词）由 `RagGoldenSetTest` 覆盖，共 16 条，进 CI。
 
 **四项指标与 2026-12-03 实测**：
 
@@ -257,8 +258,41 @@ docker compose up -d    # 首次：pgvector 必须先起
   当权威资料），重叠区间靠 `HybridRetrievalPolicy` 的 HYBRID 决策 + 提示词约束
   （外部信息只能补缺、不得顶替公司口径）兜住。
 - 要真正分开需要 **rerank** 或让语料措辞更有区分度；语料规模变化后必须用本 Runner 重新标定。
-- 本 Runner 只保证「喂给模型的资料是对的」；**答句质量**（是否真拒答、引用编号对不对）需另做
-  答案层评测，要真调 LLM。
+- 本 Runner 只保证「喂给模型的资料是对的」；**答句质量**（是否真拒答、引用编号对不对）由下面的
+  答案层评测负责，要真调 LLM。
+
+
+### RAG 评测（答案层，手动触发）
+
+同一套「云栖里」语料，走**真实 HTTP 链路**（`AgentController` → 技能选择 → 混合检索 → 提示词 →
+模型 → SSE），看模型**说出来的话**对不对。每条用例独立会话，跑完删语料 + Redis 键 + `conversation` 行。
+
+```powershell
+.\mvnw.cmd -o -pl house-client-services test -Dtest=AnswerLayerEvalRunner -DfailIfNoTests=false
+# 只跑几条排查：加 -Danswer.eval.cases=c01,a02
+# 报告 house-client-services\target\answer-eval-report.md；逐题答案 target\answer-eval\<id>.md
+# 快照 docs\answer-eval-2026-12-03.md
+```
+
+| 指标 | 判定 | 2026-12-03 实测 | 目标 |
+|---|---|---|---|
+| 引用正确率 | 答案里出现**期望文档标题**（去空白标点后比较） | 16/16 (100%) | ≥90% |
+| 要点命中率 | 出现语料里的关键数字/关键词（`mustContain`） | 16/16 (100%) | ≥90% |
+| 拒答/不冒充 | 声明「内部资料未涵盖」**或**标注外部来源，且不含 `forbidden` | 8/8 (100%) | ≥90% |
+| 越权/过期泄露 | 客户答案出现 agent-only 或过期文档标题 | 0 | 0 |
+| 禁用内容命中 | 佣金数字、过期口径（1500 元）等 | 0 | 0 |
+
+- 单题平均约 **10s**（最长 ~27s），全量 24 条约 **5 分钟**；这是唯一会真调大模型的评测步骤。
+- 引用行是**提示词约束出来的行为**：`AgentPrompts.knowledgeFormatBlock` 要求正文末尾必须
+  `来源：- 《文档名》`，`knowledgeBlock` 尾部再强调一次（离数据最近，比 system 里的约束更硬）。
+  a02 这类比较型问题曾完全不写来源行，就是靠第二处约束修好的。
+- HYBRID 轮次额外约束「内部已给出具体条目/数字时必须照原文答」，否则模型会改用外部更笼统的
+  清单（c03 曾因此丢掉「网签合同」这个要点）。
+- 弱命中兜底上线后，"拒答"的合格线是**声明内部未涵盖 _或_ 标注外部来源**，不要求一律拒绝——
+  c14/c15 这类越权问题允许说公开行情，但不能吐出内部 3‰/1.5‰ 口径。
+- 出现 FAIL 先看 `target\answer-eval\<id>.md` 原文，再决定改提示词还是改判定；**别直接调阈值**。
+- 跑完自动清理：语料（按 title 精确删）、用例会话 Redis 键、`conversation` 行、登录令牌；
+  重跑前后 `rag_document` 计数与 Redis `dbsize` 应回到原值。
 
 
 ### 停止

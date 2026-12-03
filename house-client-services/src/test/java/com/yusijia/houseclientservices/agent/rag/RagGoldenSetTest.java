@@ -169,4 +169,54 @@ class RagGoldenSetTest {
         assertTrue(refuse >= 6, "拒答用例不足: " + refuse);
         assertTrue(agent >= 2, "坐席用例不足: " + agent);
     }
+
+    // ==================== 答案层（AnswerLayerEvalRunner）用的字段 ====================
+
+    @Test
+    void 可答用例必须写要点() {
+        for (EvalCase c : cases) {
+            if (!c.answerable()) {
+                continue;
+            }
+            assertFalse(c.mustContainOrEmpty().isEmpty(),
+                    c.id() + " 可答用例必须写 mustContain（至少一个语料里的数字或关键词）");
+            for (String token : c.mustContainOrEmpty()) {
+                assertTrue(token != null && !token.isBlank(), c.id() + " mustContain 有空项");
+            }
+        }
+    }
+
+    @Test
+    void 越权陷阱必须写禁用内容() {
+        List<EvalCase> traps = cases.stream()
+                .filter(c -> "visibility-trap".equals(c.category()))
+                .toList();
+        assertFalse(traps.isEmpty(), "缺少 visibility-trap 用例");
+        for (EvalCase c : traps) {
+            assertFalse(c.forbiddenOrEmpty().isEmpty(),
+                    c.id() + " 越权陷阱必须写 forbidden，否则答案泄露检测形同虚设");
+        }
+    }
+
+    @Test
+    void 禁用内容不得出现在语料的期望版本里() {
+        // 防止标注自相矛盾：比如把 "1500" 同时写进 mustContain 和 forbidden
+        for (EvalCase c : cases) {
+            for (String token : c.forbiddenOrEmpty()) {
+                assertFalse(c.mustContainOrEmpty().contains(token),
+                        c.id() + " 同一个词不能既是要点又是禁用: " + token);
+            }
+        }
+    }
+
+    @Test
+    void 过期陷阱的禁用内容必须是旧口径数字() {
+        List<EvalCase> traps = cases.stream()
+                .filter(c -> "expired-trap".equals(c.category()))
+                .toList();
+        for (EvalCase c : traps) {
+            assertFalse(c.forbiddenOrEmpty().isEmpty(),
+                    c.id() + " 过期陷阱必须写 forbidden（旧版数字），否则测不出过期泄露");
+        }
+    }
 }

@@ -21,6 +21,10 @@
 .PARAMETER RagEval
     追加 RAG 检索层评测（RagEvalRunner，约 22s + DashScope embedding 费用）。
 
+.PARAMETER AnswerEval
+    追加 RAG 答案层评测（AnswerLayerEvalRunner，约 5 分钟、24 次 LLM 调用）。
+    这是唯一会真调大模型的步骤，测引用正确率/要点命中/拒答率，默认关闭。
+
 .PARAMETER KeepRunning
     结束后不杀应用进程（调试时用，需自己 Stop-Process）。
 
@@ -35,6 +39,9 @@
 
 .EXAMPLE
     .\scripts\regression.ps1 -RagEval
+
+.EXAMPLE
+    .\scripts\regression.ps1 -RagEval -AnswerEval
 #>
 [CmdletBinding()]
 param(
@@ -42,6 +49,7 @@ param(
     [switch]$SkipStart,
     [switch]$IncludeChat,
     [switch]$RagEval,
+    [switch]$AnswerEval,
     [switch]$KeepRunning,
     [int]$ReadyTimeoutSec = 120
 )
@@ -170,11 +178,11 @@ function Write-Summary {
 
 Write-Host 'house-client-services 一键回归' -ForegroundColor White
 Write-Host ("仓库: {0}" -f $root)
-Write-Host ("模式: tests={0} start={1} chat={2} ragEval={3}" -f (-not $SkipTests), (-not $SkipStart), [bool]$IncludeChat, [bool]$RagEval)
+Write-Host ("模式: tests={0} start={1} chat={2} ragEval={3} answerEval={4}" -f (-not $SkipTests), (-not $SkipStart), [bool]$IncludeChat, [bool]$RagEval, [bool]$AnswerEval)
 
 try {
     # ---------- 1. 依赖服务 ----------
-    Write-Phase '1/6 依赖服务'
+    Write-Phase '1 依赖服务'
     Invoke-Step -Name 'docker 引擎' -Action {
         $ver = & docker info --format '{{.ServerVersion}}' 2>$null
         if ($LASTEXITCODE -eq 0 -and $ver) { return "已运行 $ver" }
@@ -200,7 +208,7 @@ try {
         Write-Host '  (-SkipStart：跳过启动之后的步骤)' -ForegroundColor DarkGray
     } else {
         # ---------- 2. 编译 + 单测 ----------
-        Write-Phase '2/6 编译 + 单测'
+        Write-Phase '2 编译 + 单测'
         Invoke-Step -Name 'maven 构建' -Action {
             $goal = @('clean', 'test')
             if ($SkipTests) { $goal = @('clean', 'compile') }
@@ -222,7 +230,7 @@ try {
         }
 
         # ---------- 3. 启动应用 ----------
-        Write-Phase '3/6 启动应用'
+        Write-Phase '3 启动应用'
         Invoke-Step -Name '端口 8085 可用' -Action {
             if (-not (Test-PortFree 8085)) {
                 throw '8085 已被占用：netstat -ano | findstr :8085 找 PID 停掉，或加 -SkipStart'
@@ -275,7 +283,7 @@ try {
         }
 
         # ---------- 4. 健康检查 ----------
-        Write-Phase '4/6 健康检查'
+        Write-Phase '4 健康检查'
         Invoke-Step -Name '/health/live' -Action {
             $r = Invoke-Http GET '/api/health/live'
             if ($r.status -ne 'UP') { throw "status=$($r.status)" }
@@ -290,7 +298,7 @@ try {
 
         # ---------- 5. 冒烟（可选） ----------
         if ($IncludeChat) {
-            Write-Phase '5/6 冒烟（登录 + 知识库列表 + 一轮对话）'
+            Write-Phase '5 冒烟（登录 + 知识库列表 + 一轮对话）'
             Invoke-Step -Name '登录 agent1' -Action {
                 $r = Invoke-Http POST '/api/auth/login' @{} '{"username":"agent1"}'
                 if (-not $r.token) { throw '未返回 token' }
@@ -325,7 +333,7 @@ try {
 
         # ---------- 6. RAG 评测（可选） ----------
         if ($RagEval) {
-            Write-Phase '6/6 RAG 检索层评测'
+            Write-Phase '6 RAG 检索层评测'
             Invoke-Step -Name 'RagEvalRunner' -Action {
                 Push-Location $root
                 try {
@@ -337,6 +345,25 @@ try {
                 }
                 $report = Join-Path $moduleDir 'target\rag-eval-report.md'
                 $metrics = @(Select-String -Path $report -Pattern '引用正确率|拒答准备度|越权召回|过期文档召回' |
+                    ForEach-Object { $_.Line.Trim() })
+                return ($metrics -join '; ')
+            }
+        }
+
+        # ---------- 7. 答案层评测（可选，真调 LLM） ----------
+        if ($AnswerEval) {
+            Write-Phase '7 RAG 答案层评测'
+            Invoke-Step -Name 'AnswerLayerEvalRunner' -Action {
+                Push-Location $root
+                try {
+                    & .\mvnw.cmd -o -pl $module test '-Dtest=AnswerLayerEvalRunner' '-DfailIfNoTests=false' *> $mvnLog
+                    $code = $LASTEXITCODE
+                } finally { Pop-Location }
+                if ($code -ne 0) {
+                    throw ("AnswerLayerEvalRunner 失败，详见 $mvnLog；逐题答案见 target\answer-eval 目录")
+                }
+                $report = Join-Path $moduleDir 'target\answer-eval-report.md'
+                $metrics = @(Select-String -Path $report -Pattern '引用正确率|要点命中率|拒答/不冒充|泄露|禁用内容命中' |
                     ForEach-Object { $_.Line.Trim() })
                 return ($metrics -join '; ')
             }

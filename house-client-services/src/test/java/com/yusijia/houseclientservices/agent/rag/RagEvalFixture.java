@@ -50,10 +50,21 @@ final class RagEvalFixture {
 
     /** 一条评测用例 */
     record EvalCase(String id, String role, String question, String expect,
-                    String expectedDoc, String category, String note) {
+                    String expectedDoc, List<String> mustContain, List<String> forbidden,
+                    String category, String note) {
 
         boolean answerable() {
             return "ANSWER".equals(expect);
+        }
+
+        /** 答案里必须出现的要点（数字/关键词），空列表表示只校验引用 */
+        List<String> mustContainOrEmpty() {
+            return mustContain == null ? List.of() : mustContain;
+        }
+
+        /** 答案里绝不能出现的内容（越权数字、过期口径），用于泄露检测 */
+        List<String> forbiddenOrEmpty() {
+            return forbidden == null ? List.of() : forbidden;
         }
     }
 
