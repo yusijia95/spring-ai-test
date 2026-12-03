@@ -42,4 +42,5 @@ mvn-out.log
 mvn-err.log
 eval-out.log
 eval-err.log
+regression-mvn.log
 house-client-services/cp.txt

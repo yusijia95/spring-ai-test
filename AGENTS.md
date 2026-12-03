@@ -28,6 +28,33 @@ $cp = "target\classes;" + (Get-Content cp.txt -Raw).Trim()
 
 启动就绪判据（`run.log` 中出现）：`Tomcat started on port 8085` / `Started HouseClientServicesApplication`。
 
+### 一键回归（推荐）
+
+日常改完代码不必手敲上面所有步骤，跑脚本即可：
+
+```powershell
+cd D:\ideaSpace\study\spring-ai-test
+.\scripts\regression.ps1                    # 依赖服务 → clean test → 启动 → 健康检查 → 收尾（约 60s）
+.\scripts\regression.ps1 -IncludeChat       # 再加 登录/知识库列表/一轮对话 冒烟（消耗一次 LLM 调用）
+.\scripts\regression.ps1 -RagEval           # 再加 RAG 检索层评测（+40s，需 DashScope embedding）
+.\scripts\regression.ps1 -SkipTests         # 只 clean compile，跳过 299 条单测（改脚本/文档时用）
+.\scripts\regression.ps1 -SkipStart         # 只做依赖服务 + 编译 + 单测（CI 用）
+.\scripts\regression.ps1 -KeepRunning       # 结束后保留应用进程，方便手工调
+```
+
+行为约定：
+
+- 失败即停，打印失败步骤与原因；**退出码 0 = 全过（含 WARN），1 = 有 FAIL**，可直接接 CI。
+- 只杀**自己启动的** PID，不会误杀你开着的窗口；端口 8085 被占用时直接 FAIL 并给出排查命令。
+- Docker 引擎没起会尝试拉起 Docker Desktop（最多等 180s）；compose 等到 `redis`/`pgvector` 都 healthy。
+- 三条就绪日志（Redis/RAG/摘要库）与 `/health/ready` 按**可选步骤**处理：旁路存储挂了只会 WARN，不判失败。
+- 冒烟对话用 `conversationId=verify-regression`，步骤结束自动删 Redis 键。
+- 日志：`run.log`（应用）、`regression-mvn.log`（maven），均在 `.gitignore`。
+
+> ⚠️ **改这个脚本必须保持 UTF-8 with BOM**：Windows PowerShell 5.1 对无 BOM 的脚本按 GBK 解码，
+> 中文注释里的引号会变成乱码导致整段解析失败（报一堆"缺少 }"）。用 edit/write 工具改完若发现
+> 首字节不是 `239,187,191`，用 `[System.IO.File]::WriteAllText($p, $t, (New-Object System.Text.UTF8Encoding($true)))` 补回 BOM。
+
 ### 依赖服务
 
 | 依赖 | 地址 | 凭据 | 说明 |
