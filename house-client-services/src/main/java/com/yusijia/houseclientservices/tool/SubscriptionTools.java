@@ -3,6 +3,7 @@ package com.yusijia.houseclientservices.tool;
 import com.yusijia.houseclientservices.domain.view.HouseView;
 import com.yusijia.houseclientservices.domain.view.OrgView;
 import com.yusijia.houseclientservices.domain.view.PersonView;
+import com.yusijia.houseclientservices.domain.view.ProjectView;
 import com.yusijia.houseclientservices.domain.view.SubscriptionView;
 import com.yusijia.houseclientservices.exception.BizException;
 import com.yusijia.houseclientservices.security.Authorization;
@@ -28,6 +29,7 @@ import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.stream.Collectors;
 
 /**
@@ -50,20 +52,127 @@ public class SubscriptionTools {
         this.subscriptionService = subscriptionService;
     }
 
-    @Tool(description = "按关键字查询房屋。生成认购前必须先调用本工具获取真实房屋ID。关键字可以是坐落片段，如“文一西路”“1幢101”；留空则列出前20套。")
+    @Tool(description = "按楼盘名、区域或坐落查询在售房屋，可按总价/面积/户型过滤。生成认购前必须先调用本工具获取真实房屋ID。"
+            + "keyword 只放楼盘名、区域或坐落片段（如“南京金地国际花园”“栖霞区”“文苑路120号”）；"
+            + "客户说的预算、面积、户型分别用 maxTotalPriceWan、minArea/maxArea、roomType 传，不要拼进 keyword。"
+            + "工具返回“没有符合条件”时，必须如实告诉客户没有，并按返回的区间说明差多少；禁止说“我们找到了”。")
     public String searchHouse(
-            @ToolParam(description = "房屋坐落关键字，可为空", required = false) String keyword) {
-        List<HouseView> houses = masterDataService.searchHouses(keyword);
-        if (houses.isEmpty()) {
-            return "未找到匹配的房屋。请让客户提供更精确的坐落（如小区名、幢号、房号）。";
+            @ToolParam(description = "楼盘名、区域或坐落关键字，可为空；留空则列出前20套", required = false) String keyword,
+            @ToolParam(description = "客户能接受的总价上限，单位万元；客户说“预算300万”就传300", required = false)
+            BigDecimal maxTotalPriceWan,
+            @ToolParam(description = "建筑面积下限，单位㎡", required = false) BigDecimal minArea,
+            @ToolParam(description = "建筑面积上限，单位㎡", required = false) BigDecimal maxArea,
+            @ToolParam(description = "户型，如“3室1厅2卫”；只传客户明确说出的户型", required = false) String roomType) {
+        MasterDataService.HouseSearchResult result =
+                masterDataService.searchHouses(keyword, maxTotalPriceWan, minArea, maxArea, roomType);
+        if (result.all().isEmpty()) {
+            return notFound(keyword);
         }
-        return houses.stream()
-                .map(item -> "ID=" + item.id()
-                        + "，坐落=" + item.fullAddress()
-                        + "，建筑面积=" + plain(item.buildingArea()) + "㎡"
-                        + "，参考单价=" + plain(item.referenceUnitPrice()) + "元/㎡"
-                        + "，状态=" + (item.available() ? "可售" : "已认购"))
-                .collect(Collectors.joining("\n"));
+        if (!result.matched().isEmpty()) {
+            return result.matched().stream().map(this::formatHouse).collect(Collectors.joining("\n"));
+        }
+        return noMatch(result, maxTotalPriceWan, minArea, maxArea, roomType);
+    }
+
+    /**
+     * 一条都没查到时的返回文案。
+     * <p>
+     * 旧文案是"请让客户提供更精确的坐落"——楼盘名本来就在库里，模型却只能反复要坐落，
+     * 客户体验极差。这里把系统收录的楼盘直接列出来，模型能立刻纠偏。
+     */
+    private String notFound(String keyword) {
+        List<ProjectView> all = masterDataService.searchProjects(null);
+        String available = all.stream()
+                .map(ProjectView::projectName)
+                .filter(StringUtils::hasText)
+                .distinct()
+                .collect(Collectors.joining("、"));
+        String head = StringUtils.hasText(keyword)
+                ? "未找到与“" + keyword.trim() + "”匹配的房屋。"
+                : "系统当前没有可查询的房屋数据。";
+        if (available.isEmpty()) {
+            return head;
+        }
+        return head + "当前系统收录的楼盘：" + available + "。请确认楼盘名，或改用区域/坐落关键字。";
+    }
+
+    private String noMatch(MasterDataService.HouseSearchResult result,
+                           BigDecimal maxTotalPriceWan, BigDecimal minArea,
+                           BigDecimal maxArea, String roomType) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("没有符合条件").append(conditionText(maxTotalPriceWan, minArea, maxArea, roomType))
+                .append("的房屋。\n")
+                .append(summary(result.all()));
+        if (!result.similar().isEmpty()) {
+            sb.append("\n最接近的可售房源（不满足上述条件，仅供参考）：\n");
+            result.similar().forEach(view -> sb.append(formatHouse(view)).append('\n'));
+        }
+        return sb.toString().trim();
+    }
+
+    private String summary(List<HouseView> all) {
+        String project = all.stream()
+                .map(HouseView::projectName)
+                .filter(StringUtils::hasText)
+                .distinct()
+                .collect(Collectors.joining("、"));
+        long available = all.stream().filter(HouseView::available).count();
+        String layouts = all.stream()
+                .map(HouseView::roomType)
+                .filter(StringUtils::hasText)
+                .distinct()
+                .collect(Collectors.joining("、"));
+        return "“" + (project.isEmpty() ? "该关键字" : project) + "”共 " + all.size() + " 套（可售 " + available + " 套）："
+                + "建筑面积 " + range(all.stream().map(HouseView::buildingArea).toList(), "㎡")
+                + "，总价约 " + range(all.stream().map(HouseView::totalPriceWan).toList(), "万元")
+                + (layouts.isEmpty() ? "，户型未登记" : "，户型 " + layouts) + "。";
+    }
+
+    private String conditionText(BigDecimal maxTotalPriceWan, BigDecimal minArea,
+                                 BigDecimal maxArea, String roomType) {
+        List<String> parts = new ArrayList<>();
+        if (maxTotalPriceWan != null) {
+            parts.add("预算≤" + plain(maxTotalPriceWan) + "万元");
+        }
+        if (minArea != null && maxArea != null) {
+            parts.add("面积" + plain(minArea) + "~" + plain(maxArea) + "㎡");
+        } else if (minArea != null) {
+            parts.add("面积≥" + plain(minArea) + "㎡");
+        } else if (maxArea != null) {
+            parts.add("面积≤" + plain(maxArea) + "㎡");
+        }
+        if (StringUtils.hasText(roomType)) {
+            parts.add("户型" + roomType.trim());
+        }
+        return parts.isEmpty() ? "" : "（" + String.join("、", parts) + "）";
+    }
+
+    private String range(List<BigDecimal> values, String unit) {
+        List<BigDecimal> present = values.stream().filter(Objects::nonNull).toList();
+        if (present.isEmpty()) {
+            return "未登记";
+        }
+        BigDecimal min = present.stream().min(BigDecimal::compareTo).orElseThrow();
+        BigDecimal max = present.stream().max(BigDecimal::compareTo).orElseThrow();
+        return min.compareTo(max) == 0
+                ? plain(min) + unit
+                : plain(min) + "~" + plain(max) + unit;
+    }
+
+    private String formatHouse(HouseView item) {
+        return "ID=" + item.id()
+                + "，项目=" + nullToDash(item.projectName())
+                + "，幢号=" + nullToDash(item.buildingNo())
+                + "，房号=" + nullToDash(item.roomNo())
+                + "，户型=" + (StringUtils.hasText(item.roomType()) ? item.roomType() : "未登记")
+                + "，建筑面积=" + plain(item.buildingArea()) + "㎡"
+                + "，参考单价=" + plain(item.referenceUnitPrice()) + "元/㎡"
+                + "，总价约=" + plain(item.totalPriceWan()) + "万元"
+                + "，状态=" + (item.available() ? "可售" : "已认购");
+    }
+
+    private String nullToDash(String value) {
+        return StringUtils.hasText(value) ? value : "-";
     }
 
     @Tool(description = "按姓名或证件号码查询个人客户。生成认购前必须先调用本工具获取真实客户ID。")

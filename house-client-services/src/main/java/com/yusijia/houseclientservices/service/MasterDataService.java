@@ -22,14 +22,17 @@ import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 
 import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.function.Function;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
@@ -64,17 +67,127 @@ public class MasterDataService {
         this.personContactMapper = personContactMapper;
     }
 
+    /**
+     * 房屋检索结果。
+     * <p>
+     * 分三档返回，是为了让模型能<b>如实</b>回答"有没有"：
+     * <ul>
+     *   <li>{@code all}：关键字命中的全部房屋（未过滤），用来交代"这个楼盘到底有什么"；</li>
+     *   <li>{@code matched}：满足预算/面积/户型的房屋；</li>
+     *   <li>{@code similar}：一条都没命中时最接近的几套，给客户一个可谈的备选。</li>
+     * </ul>
+     * 只返回一个空列表的话，模型会自己编"我们找到了"或反复要客户给精确坐落——这正是改造前的表现。
+     */
+    public record HouseSearchResult(List<HouseView> all,
+                                    List<HouseView> matched,
+                                    List<HouseView> similar,
+                                    String resolvedKeyword) {
+
+        public static HouseSearchResult empty(String keyword) {
+            return new HouseSearchResult(List.of(), List.of(), List.of(), keyword);
+        }
+    }
+
+    /** 关键字命中的候选房屋上限；过滤在内存里做，所以候选集要留出余量。 */
+    private static final int CANDIDATE_LIMIT = 200;
+
     public List<HouseView> searchHouses(String keyword) {
-        String kw = trim(keyword);
-        List<HouseRoom> rooms = houseRoomMapper.selectList(new LambdaQueryWrapper<HouseRoom>()
+        return searchHouses(keyword, null, null, null, null).matched();
+    }
+
+    /**
+     * 按楼盘名/区域/坐落检索房屋，并可按总价、面积、户型过滤。
+     * <p>
+     * 关键字匹配三层兜底：整体 → 末段（"南京市栖霞区…文苑路120号" → "文苑路120号"）→ 分词。
+     * 楼盘名走 {@code house_project.project_name}：{@code house_room.full_address} 里只有<b>坐落</b>，
+     * 不含项目名，只按坐落 LIKE 会让"南京金地国际花园"这种最自然的问法一条都查不到。
+     */
+    public HouseSearchResult searchHouses(String keyword,
+                                          BigDecimal maxTotalPriceWan,
+                                          BigDecimal minArea,
+                                          BigDecimal maxArea,
+                                          String roomType) {
+        RoomMatch match = resolveRooms(trim(keyword));
+        if (match.rooms().isEmpty()) {
+            return HouseSearchResult.empty(match.keyword());
+        }
+        List<HouseView> all = toHouseViews(match.rooms());
+        List<HouseView> matched = all.stream()
+                .filter(view -> matches(view, maxTotalPriceWan, minArea, maxArea, roomType))
+                // 可售的排前面：客户问"有哪些房子"时，先看到能买的
+                .sorted(Comparator.comparing(HouseView::available).reversed())
+                .limit(LIMIT)
+                .toList();
+        List<HouseView> similar = matched.isEmpty() ? pickSimilar(all, roomType) : List.of();
+        return new HouseSearchResult(all, matched, similar, match.keyword());
+    }
+
+    private record RoomMatch(List<HouseRoom> rooms, String keyword) {
+    }
+
+    private RoomMatch resolveRooms(String kw) {
+        if (!StringUtils.hasText(kw)) {
+            return new RoomMatch(queryRooms(null), null);
+        }
+        List<HouseRoom> rooms = queryRooms(kw);
+        if (!rooms.isEmpty()) {
+            return new RoomMatch(rooms, kw);
+        }
+        String tail = tailSegment(kw);
+        if (!tail.equals(kw)) {
+            rooms = queryRooms(tail);
+            if (!rooms.isEmpty()) {
+                return new RoomMatch(rooms, tail);
+            }
+        }
+        // 模型有时会把"3室1厅""110平"一起塞进关键字，逐词再试一次，别让它空手而归
+        for (String token : kw.split("[\\s,，、;；/]+")) {
+            String part = token.trim();
+            if (part.length() < 2 || part.equals(kw) || part.equals(tail)) {
+                continue;
+            }
+            rooms = queryRooms(part);
+            if (!rooms.isEmpty()) {
+                return new RoomMatch(rooms, part);
+            }
+        }
+        return new RoomMatch(List.of(), kw);
+    }
+
+    private List<HouseRoom> queryRooms(String kw) {
+        Set<Long> buildingIds = StringUtils.hasText(kw) ? buildingIdsOfProjects(kw) : Set.of();
+        return houseRoomMapper.selectList(new LambdaQueryWrapper<HouseRoom>()
                 .eq(HouseRoom::getDeletedFlag, NOT_DELETED)
-                .like(StringUtils.hasText(kw), HouseRoom::getFullAddress, kw)
+                .and(StringUtils.hasText(kw), wrapper -> {
+                    wrapper.like(HouseRoom::getFullAddress, kw);
+                    if (!buildingIds.isEmpty()) {
+                        wrapper.or().in(HouseRoom::getBuildingId, buildingIds);
+                    }
+                })
                 .orderByAsc(HouseRoom::getId)
-                .last("LIMIT " + LIMIT));
+                .last("LIMIT " + CANDIDATE_LIMIT));
+    }
+
+    /** 项目名/坐落命中的楼盘 → 幢 ID，用于把"楼盘名"这种问法翻译成房屋查询条件。 */
+    private Set<Long> buildingIdsOfProjects(String kw) {
+        List<HouseProject> projects = queryProjects(kw);
+        if (projects.isEmpty()) {
+            return Set.of();
+        }
+        Set<Long> projectIds = projects.stream().map(HouseProject::getId).collect(Collectors.toSet());
+        return houseBuildingMapper.selectList(new LambdaQueryWrapper<HouseBuilding>()
+                        .eq(HouseBuilding::getDeletedFlag, NOT_DELETED)
+                        .in(HouseBuilding::getProjectId, projectIds))
+                .stream()
+                .map(HouseBuilding::getId)
+                .filter(Objects::nonNull)
+                .collect(Collectors.toSet());
+    }
+
+    private List<HouseView> toHouseViews(List<HouseRoom> rooms) {
         if (rooms.isEmpty()) {
             return List.of();
         }
-
         Set<Long> buildingIds = rooms.stream()
                 .map(HouseRoom::getBuildingId)
                 .filter(Objects::nonNull)
@@ -102,10 +215,82 @@ public class MasterDataService {
                     room.getBuildingArea(),
                     room.getReferenceUnitPrice(),
                     room.getPlannedUsage(),
-                    room.getActiveSubscriptionId() == null));
+                    room.getActiveSubscriptionId() == null,
+                    room.getRoomType(),
+                    totalPriceWan(room.getBuildingArea(), room.getReferenceUnitPrice())));
         }
         return views;
     }
+
+    private boolean matches(HouseView view, BigDecimal maxTotalPriceWan,
+                            BigDecimal minArea, BigDecimal maxArea, String roomType) {
+        if (maxTotalPriceWan != null
+                && (view.totalPriceWan() == null || view.totalPriceWan().compareTo(maxTotalPriceWan) > 0)) {
+            return false;
+        }
+        if (minArea != null && (view.buildingArea() == null || view.buildingArea().compareTo(minArea) < 0)) {
+            return false;
+        }
+        if (maxArea != null && (view.buildingArea() == null || view.buildingArea().compareTo(maxArea) > 0)) {
+            return false;
+        }
+        return !StringUtils.hasText(roomType) || sameLayout(view.roomType(), roomType);
+    }
+
+    /** 条件没命中时挑几套最接近的：优先同居室数，其次总价从低到高，且必须可售。 */
+    private List<HouseView> pickSimilar(List<HouseView> all, String roomType) {
+        Comparator<HouseView> byPrice = Comparator.comparing(
+                HouseView::totalPriceWan, Comparator.nullsLast(Comparator.naturalOrder()));
+        List<HouseView> available = all.stream().filter(HouseView::available).toList();
+        if (StringUtils.hasText(roomType)) {
+            List<HouseView> sameRoomCount = available.stream()
+                    .filter(view -> sameRoomCount(view.roomType(), roomType))
+                    .sorted(byPrice)
+                    .limit(3)
+                    .toList();
+            if (!sameRoomCount.isEmpty()) {
+                return sameRoomCount;
+            }
+        }
+        return available.stream().sorted(byPrice).limit(3).toList();
+    }
+
+    /** 户型比较：去空白后互相包含即视为同一户型；"3室1厅2卫"与"3室2厅2卫"不算。 */
+    private static boolean sameLayout(String actual, String wanted) {
+        if (!StringUtils.hasText(actual) || !StringUtils.hasText(wanted)) {
+            return false;
+        }
+        String a = normalizeLayout(actual);
+        String w = normalizeLayout(wanted);
+        return a.contains(w) || w.contains(a);
+    }
+
+    private static boolean sameRoomCount(String actual, String wanted) {
+        String a = roomCount(actual);
+        String w = roomCount(wanted);
+        return a != null && a.equals(w);
+    }
+
+    private static String roomCount(String layout) {
+        if (!StringUtils.hasText(layout)) {
+            return null;
+        }
+        Matcher matcher = Pattern.compile("(\\d+)\\s*室").matcher(layout);
+        return matcher.find() ? matcher.group(1) : null;
+    }
+
+    private static String normalizeLayout(String layout) {
+        return layout.replaceAll("\\s+", "");
+    }
+
+    /** 总价（万元）= 建筑面积 × 参考单价 / 10000，保留 1 位小数；缺价返回 null，不猜。 */
+    private static BigDecimal totalPriceWan(BigDecimal area, BigDecimal unitPrice) {
+        if (area == null || unitPrice == null) {
+            return null;
+        }
+        return area.multiply(unitPrice).divide(BigDecimal.valueOf(10000), 1, RoundingMode.HALF_UP);
+    }
+
 
     /**
      * 按区域/板块/楼盘名查询在售楼盘及其价格、面积区间。
@@ -167,7 +352,9 @@ public class MasterDataService {
                     minOf(projectRooms, HouseRoom::getReferenceUnitPrice),
                     maxOf(projectRooms, HouseRoom::getReferenceUnitPrice),
                     minOf(projectRooms, HouseRoom::getBuildingArea),
-                    maxOf(projectRooms, HouseRoom::getBuildingArea)));
+                    maxOf(projectRooms, HouseRoom::getBuildingArea),
+                    minOf(projectRooms, room -> totalPriceWan(room.getBuildingArea(), room.getReferenceUnitPrice())),
+                    maxOf(projectRooms, room -> totalPriceWan(room.getBuildingArea(), room.getReferenceUnitPrice()))));
         }
         return views;
     }
@@ -275,34 +462,7 @@ public class MasterDataService {
         if (rooms.isEmpty()) {
             return List.of();
         }
-        Set<Long> buildingIds = rooms.stream()
-                .map(HouseRoom::getBuildingId)
-                .filter(Objects::nonNull)
-                .collect(Collectors.toSet());
-        Map<Long, HouseBuilding> buildings = loadByIds(buildingIds,
-                batchIds -> houseBuildingMapper.selectBatchIds(batchIds), HouseBuilding::getId);
-        Set<Long> projectIds = buildings.values().stream()
-                .map(HouseBuilding::getProjectId)
-                .filter(Objects::nonNull)
-                .collect(Collectors.toSet());
-        Map<Long, HouseProject> projects = loadByIds(projectIds,
-                batchIds -> houseProjectMapper.selectBatchIds(batchIds), HouseProject::getId);
-        List<HouseView> views = new ArrayList<>(rooms.size());
-        for (HouseRoom room : rooms) {
-            HouseBuilding building = buildings.get(room.getBuildingId());
-            HouseProject project = building == null ? null : projects.get(building.getProjectId());
-            views.add(new HouseView(
-                    String.valueOf(room.getId()),
-                    project == null ? null : project.getProjectName(),
-                    building == null ? null : building.getBuildingNo(),
-                    room.getRoomNo(),
-                    room.getFullAddress(),
-                    room.getBuildingArea(),
-                    room.getReferenceUnitPrice(),
-                    room.getPlannedUsage(),
-                    room.getActiveSubscriptionId() == null));
-        }
-        return views;
+        return toHouseViews(rooms);
     }
 
     /**

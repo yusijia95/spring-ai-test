@@ -62,6 +62,12 @@ public class HouseRoom {
     private Integer plannedUsage;
 
     /**
+     * 户型，如"3室2厅2卫"；空表示未登记（不得由代码推断）
+     */
+    @TableField("room_type")
+    private String roomType;
+
+    /**
      * 当前有效认购ID（空=可售）
      */
     @TableField("active_subscription_id")
@@ -156,6 +162,14 @@ public class HouseRoom {
 
     public void setPlannedUsage(Integer plannedUsage) {
         this.plannedUsage = plannedUsage;
+    }
+
+    public String getRoomType() {
+        return roomType;
+    }
+
+    public void setRoomType(String roomType) {
+        this.roomType = roomType;
     }
 
     public Long getActiveSubscriptionId() {

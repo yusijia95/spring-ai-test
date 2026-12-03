@@ -314,6 +314,16 @@ Stop-Process -Id <PID>
   `config.setJmxEnabled(false)` 修掉，**不要删这一行**。
   隐蔽点：用 `java -cp` 裸跑（JMX 未开）复现不出来，别误判成环境问题；
   复现命令是启动时加 `-Dspring.jmx.enabled=true`。
+- **改完 `SKILL.md` 必须发布到 DB**：运行时以 `agent_skill` 的 active 版本为准，classpath 只在 DB 缺该技能时补种子。
+  只 `compile` 不发布，模型拿到的还是旧指令（排查时先 `GET /api/agent/skills/diff`）。
+  发布：`POST /api/agent/skills/publish {"activate":true}` → `POST /api/agent/skills/reload`，
+  用 `agent1` 登录（持 `audit:read`）。
+- **MCP 工具不能接收内部 `ToolContext`**：Spring AI 1.1.2 的 `SyncMcpToolCallback#call(input, ctx)`
+  会把 context 转成 MCP `_meta` 再序列化，而 `ToolExecutionContext` 不是 bean，
+  Jackson 抛 `No serializer found for class ...ToolExecutionContext`，**所有**百度地图工具调用失败，
+  模型只能回客户"目前遇到了一些技术问题"。`ToolRegistry.wrap` 已改为只传参数不传 context，别改回去。
+- **`house_room.room_type` 由 V9 增加**：户型是登记信息，代码不得按面积推断；V9 只给演示种子按面积回填。
+  另：6001–6008 的南京楼盘是本地手工数据，**不在 Flyway 里**，`docker compose down -v` 后不会自动恢复。
 - 每次改 `application.properties` / `resources/` 都要重新 `compile`，否则 `target\classes` 里是旧资源。
 - 冒烟结束后清理：`cp.txt`、Redis `chat:verify-*` / `session:verify-*`、PG 里 `verify-*` 摘要行。
 - **不要用 PowerShell `Set-Content` / `Get-Content -Raw` 改 Java 源文件**：默认按 GBK 读 UTF-8，

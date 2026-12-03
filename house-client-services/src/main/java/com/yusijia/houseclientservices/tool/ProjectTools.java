@@ -11,6 +11,7 @@ import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
 
 import java.math.BigDecimal;
+import java.util.Comparator;
 import java.util.List;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -62,10 +63,13 @@ public class ProjectTools {
         return "**住宅与价格**\n" + fact;
     }
 
-    @Tool(description = "按区域、板块或楼盘名称查询在售楼盘，返回项目名、坐落、开发企业、在售套数、参考单价区间和建筑面积区间。"
-            + "客户询问某区域有哪些住宅/楼盘/小区，或房价、均价、单价、在售房源、户型、面积时，必须先调用本工具。")
+    @Tool(description = "按区域、板块或楼盘名称查询在售楼盘，返回项目名、坐落、开发企业、在售套数、参考单价区间、建筑面积区间和总价区间。"
+            + "客户询问某区域有哪些住宅/楼盘/小区，或房价、均价、单价、在售房源、户型、面积、总价预算时，必须先调用本工具。"
+            + "客户说了总价预算就用 maxTotalPriceWan 过滤，不要自己判断“符合预算”。")
     public String searchProjects(
             @ToolParam(description = "区域、板块或楼盘名称关键字，如“江宁区”“联发云启”；留空则列出全部在售项目") String keyword,
+            @ToolParam(description = "客户能接受的总价上限，单位万元；客户说“预算300万”就传300", required = false)
+            BigDecimal maxTotalPriceWan,
             ToolContext toolContext) {
         ToolExecutionContext exec = ToolExecutionContext.of(toolContext);
         if (exec != null) {
@@ -73,16 +77,56 @@ public class ProjectTools {
         } else {
             log.warn("searchProjects 缺少工具上下文，漏答补齐将失效");
         }
-        List<ProjectView> projects = masterDataService.searchProjects(keyword);
-        log.info("searchProjects keyword={}, hits={}", keyword, projects.size());
-        if (projects.isEmpty()) {
+        List<ProjectView> all = masterDataService.searchProjects(keyword);
+        List<ProjectView> matched = filterByBudget(all, maxTotalPriceWan);
+        log.info("searchProjects keyword={}, budget={}, hits={}, matched={}",
+                keyword, maxTotalPriceWan, all.size(), matched.size());
+        if (all.isEmpty()) {
             String fact = notFound(keyword);
             if (exec != null) {
                 exec.rememberProjectNotFoundFact(fact);
             }
             return "住宅与价格：" + fact;
         }
-        return projects.stream().map(this::format).collect(Collectors.joining("\n"));
+        if (matched.isEmpty()) {
+            String fact = overBudget(keyword, all, maxTotalPriceWan);
+            if (exec != null) {
+                exec.rememberProjectNotFoundFact(fact);
+            }
+            return "住宅与价格：" + fact;
+        }
+        return matched.stream().map(this::format).collect(Collectors.joining("\n"));
+    }
+
+    /** 有总价区间才参与预算过滤；价格未登记的项目保留，让模型如实说"价格待确认"而不是当作没房。 */
+    private List<ProjectView> filterByBudget(List<ProjectView> projects, BigDecimal maxTotalPriceWan) {
+        if (maxTotalPriceWan == null) {
+            return projects;
+        }
+        return projects.stream()
+                .filter(item -> item.minTotalPriceWan() == null
+                        || item.minTotalPriceWan().compareTo(maxTotalPriceWan) <= 0)
+                .toList();
+    }
+
+    /**
+     * 区域有盘、但全部超出预算时的可转述事实。
+     * <p>
+     * 改造前没有总价概念，模型会直接说"根据您的预算，我们找到了…"，而实际上最便宜的一套也超预算——
+     * 这是把客户往不可能成交的方向推。
+     */
+    private String overBudget(String keyword, List<ProjectView> all, BigDecimal maxTotalPriceWan) {
+        String cheapest = all.stream()
+                .filter(item -> item.minTotalPriceWan() != null)
+                .min(Comparator.comparing(ProjectView::minTotalPriceWan))
+                .map(item -> item.projectName() + "（最低总价约" + plain(item.minTotalPriceWan())
+                        + "万元，" + areaRange(item.minArea(), item.maxArea()) + "㎡）")
+                .orElse(null);
+        String scope = StringUtils.hasText(keyword) ? "“" + keyword.trim() + "”" : "当前";
+        return scope + "有 " + all.size() + " 个在售项目，但最低总价都超过预算 "
+                + plain(maxTotalPriceWan) + " 万元"
+                + (cheapest == null ? "。" : "，最低的是" + cheapest + "。")
+                + "没有符合预算的在售楼盘。";
     }
 
     private String notFound(String keyword) {
@@ -108,7 +152,8 @@ public class ProjectTools {
                 + "，开发企业=" + nullToDash(item.developerName())
                 + "，在售=" + item.availableRooms() + "套/共" + item.totalRooms() + "套"
                 + "，参考单价=" + priceRange(item.minUnitPrice(), item.maxUnitPrice()) + "元/㎡"
-                + "，建筑面积=" + areaRange(item.minArea(), item.maxArea()) + "㎡";
+                + "，建筑面积=" + areaRange(item.minArea(), item.maxArea()) + "㎡"
+                + "，总价约=" + totalPriceRange(item);
     }
 
     private String priceRange(BigDecimal min, BigDecimal max) {
@@ -129,6 +174,14 @@ public class ProjectTools {
             return plain(min == null ? max : min);
         }
         return plain(min) + "~" + plain(max);
+    }
+
+    /** 总价区间（万元）；两端都没登记时返回"未登记"，避免渲染成"未登记万元"。 */
+    private String totalPriceRange(ProjectView item) {
+        if (item.minTotalPriceWan() == null && item.maxTotalPriceWan() == null) {
+            return "未登记";
+        }
+        return priceRange(item.minTotalPriceWan(), item.maxTotalPriceWan()) + "万元";
     }
 
     private String plain(BigDecimal value) {

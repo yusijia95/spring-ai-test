@@ -222,16 +222,27 @@ public final class BaiduMapToolGuard {
                 return "未找到相关地点。";
             }
 
-            // 每类最多 5 条：模型不一定遵守提示词里的"最多 5 条"，这里做确定性截断
-            int limit = Math.min(5, results.size());
+            // 每类最多 5 条：模型不一定遵守提示词里的"最多 5 条"，这里做确定性截断。
+            // 同时过滤"XX站-2口（出入口）"这类出入口结果：它们是站点的入口，不是站点本身，
+            // 混在结果里会出现"仙林中心地铁站 572米 / 仙林中心地铁站-2口 567米"这种重复条目。
             StringBuilder sb = new StringBuilder();
-            for (int i = 0; i < limit; i++) {
+            java.util.Set<String> seenNames = new java.util.HashSet<>();
+            int kept = 0;
+            for (int i = 0; i < results.size() && kept < 5; i++) {
                 JsonNode item = results.get(i);
+                String name = item.path("name").asText("");
+                if (isEntrance(name)) {
+                    continue;
+                }
                 JsonNode detail = item.path("detail_info");
 
                 List<String> parts = new ArrayList<>();
                 String type = poiType(detail);
-                String name = item.path("name").asText("");
+                // 同一站点在百度结果里可能出现"仙林中心"和"仙林中心地铁站"两条，
+                // 不合并的话模型会把它当成两个站、甚至编出"分别属于不同线路"。
+                if (!seenNames.add(dedupeKey(name, type))) {
+                    continue;
+                }
                 parts.add(type.isEmpty() ? name : name + "（" + type + "）");
 
                 String addr = item.path("address").asText("");
@@ -256,6 +267,10 @@ public final class BaiduMapToolGuard {
                     }
                 }
                 sb.append("- ").append(String.join("，", parts)).append("\n");
+                kept++;
+            }
+            if (kept == 0) {
+                return "未找到相关地点。";
             }
             return sb.toString();
         } catch (Exception ignored) {
@@ -357,6 +372,28 @@ public final class BaiduMapToolGuard {
         }
         int rest = minutes % 60;
         return rest == 0 ? "约" + minutes / 60 + "小时" : "约" + minutes / 60 + "小时" + rest + "分钟";
+    }
+
+    /**
+     * 地铁/通道出入口不是站点本身：名称含"出入口""通道口"或形如"XX站-2口"的一律丢弃，
+     * 否则同一站点会在回复里出现两遍（站点 + 入口），客户看到的是重复信息。
+     */
+    private static final Pattern ENTRANCE = Pattern.compile("(出入口|通道口)|[-－]\\s*\\d+\\s*口");
+
+    private static boolean isEntrance(String name) {
+        return name != null && ENTRANCE.matcher(name).find();
+    }
+
+    /**
+     * 同名 POI 的归并键：地铁/公交去掉"地铁站/站"后缀，
+     * 让"仙林中心"与"仙林中心地铁站"折叠成一条（保留最近的那条）。
+     */
+    private static String dedupeKey(String name, String type) {
+        String key = name == null ? "" : name.replaceAll("\\s+", "");
+        if (type != null && (type.contains("地铁") || type.contains("公交"))) {
+            key = key.replaceAll("(地铁站|地铁|站)$", "");
+        }
+        return key;
     }
 
     /**

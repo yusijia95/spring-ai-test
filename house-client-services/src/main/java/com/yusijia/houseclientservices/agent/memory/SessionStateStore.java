@@ -23,7 +23,7 @@ public interface SessionStateStore {
      * 这份清单同时是 SKILL.md 里工具说明的约束源。
      */
     Set<String> ALLOWED_KEYS = Set.of(
-            "currentProject", "currentHouse", "pendingSubscription", "budget", "districtPref");
+            "currentProject", "projectAddress", "currentHouse", "pendingSubscription", "budget", "districtPref");
 
     /**
      * @param userId         当前用户 ID（A2：Redis key 命名空间）

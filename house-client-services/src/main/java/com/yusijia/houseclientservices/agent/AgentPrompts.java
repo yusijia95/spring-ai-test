@@ -160,6 +160,7 @@ public final class AgentPrompts {
 
     static {
         SESSION_LABELS.put("currentProject", "当前楼盘");
+        SESSION_LABELS.put("projectAddress", "当前楼盘坐落");
         SESSION_LABELS.put("currentHouse", "当前房屋");
         SESSION_LABELS.put("pendingSubscription", "最近认购单");
         SESSION_LABELS.put("budget", "客户预算");

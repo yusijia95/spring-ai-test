@@ -66,4 +66,47 @@ class BaiduMapToolGuardTest {
         String text = BaiduMapToolGuard.formatDirectionsOutput("这不是 JSON");
         assertFalse(text.isEmpty());
     }
+
+    /**
+     * 出入口不是站点：同一站点的"XX站-2口（出入口）"必须被丢弃，只留站点本身。
+     * 实测模型会照抄两条，回复里就出现"仙林中心地铁站 572米 / 仙林中心地铁站-2口 567米"。
+     */
+    @Test
+    void dropsStationEntrancesFromPlacesOutput() {
+        String raw = """
+                {"status":0,"results":[
+                  {"name":"仙林中心地铁站-2口（出入口）","address":"","detail_info":{"distance":"567","classified_poi_tag":"交通设施;地铁站"}},
+                  {"name":"仙林中心地铁站","address":"","detail_info":{"distance":"572","classified_poi_tag":"交通设施;地铁站"}},
+                  {"name":"学则路地铁站","address":"","detail_info":{"distance":"1200","classified_poi_tag":"交通设施;地铁站"}}
+                ]}
+                """;
+        String text = BaiduMapToolGuard.formatSearchPlacesOutput(raw);
+        assertFalse(text.contains("出入口"), text);
+        assertTrue(text.contains("仙林中心地铁站"), text);
+        assertTrue(text.contains("学则路地铁站"), text);
+    }
+
+    @Test
+    void returnsNotFoundWhenOnlyEntrancesRemain() {
+        String raw = """
+                {"status":0,"results":[
+                  {"name":"新街口地铁站-20口（出入口）","detail_info":{"distance":"30"}}
+                ]}
+                """;
+        assertEquals("未找到相关地点。", BaiduMapToolGuard.formatSearchPlacesOutput(raw));
+    }
+
+    /** 同一站点可能出现"仙林中心"与"仙林中心地铁站"两条，必须折叠，否则模型会编"分属不同线路"。 */
+    @Test
+    void collapsesSameStationReportedWithDifferentSuffix() {
+        String raw = """
+                {"status":0,"results":[
+                  {"name":"仙林中心","detail_info":{"distance":"572","classified_poi_tag":"交通设施;地铁站"}},
+                  {"name":"仙林中心地铁站","detail_info":{"distance":"578","classified_poi_tag":"交通设施;地铁站"}}
+                ]}
+                """;
+        String text = BaiduMapToolGuard.formatSearchPlacesOutput(raw);
+        assertEquals(1, text.lines().filter(line -> line.startsWith("- ")).count(), text);
+        assertTrue(text.contains("572米"), text);
+    }
 }

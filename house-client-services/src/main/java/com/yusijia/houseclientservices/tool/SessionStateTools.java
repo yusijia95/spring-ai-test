@@ -38,13 +38,14 @@ public class SessionStateTools {
             只记录工具返回结果或客户明确说过的内容，不要记录猜测和闲聊。
             字段说明：
             - currentProject：当前在谈的楼盘名
+            - projectAddress：当前楼盘的坐落（原样抄 searchProjects 返回的“坐落”，供周边查询定位用）
             - currentHouse：当前在谈的房屋，写成"楼盘名 房号 房屋ID"，ID 必须来自 searchHouse 结果
             - pendingSubscription：最近生成的认购单号及状态
             - budget：客户明确说出的预算
             - districtPref：客户明确说出的意向区域或户型偏好
             """)
     public String rememberSessionFact(
-            @ToolParam(description = "字段名，只能是 currentProject、currentHouse、pendingSubscription、budget、districtPref 之一") String key,
+            @ToolParam(description = "字段名，只能是 currentProject、projectAddress、currentHouse、pendingSubscription、budget、districtPref 之一") String key,
             @ToolParam(description = "要记住的事实，尽量简短，不要包含客套话") String value,
             ToolContext toolContext) {
         ToolExecutionContext exec = ToolExecutionContext.of(toolContext);

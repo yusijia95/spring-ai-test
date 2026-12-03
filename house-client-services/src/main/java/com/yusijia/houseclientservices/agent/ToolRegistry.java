@@ -241,7 +241,21 @@ public class ToolRegistry {
         };
     }
 
-    private ToolCallback wrap(ToolCallback callback) {
+    /**
+     * 调远端 MCP 工具时<b>不能</b>把本轮的 {@link org.springframework.ai.chat.model.ToolContext} 一起传下去。
+     * <p>
+     * Spring AI 1.1.2 的 {@code SyncMcpToolCallback#call(input, toolContext)} 会用
+     * {@code ToolContextToMcpMetaConverter.defaultConverter()} 把整个 context map 塞进 JSON-RPC 的
+     * {@code _meta} 再序列化；我们的 context 里放的是 {@link ToolExecutionContext}（普通类、没有
+     * getter 命名的属性），Jackson 直接抛
+     * {@code InvalidDefinitionException: No serializer found for class ...ToolExecutionContext}，
+     * 于是<b>所有</b>百度地图工具调用都以 "Failed to serialize JSON-RPC message" 失败，
+     * 模型只能回客户一句"目前遇到了一些技术问题"。
+     * <p>
+     * 远端 MCP server 本来就消费不了我们的内部上下文，所以这里只传参数、不传 context。
+     * 需要上下文的逻辑（坐标记忆、审计、熔断）都在本地 {@code exec} 上做完了。
+     */
+    static ToolCallback wrap(ToolCallback callback) {
         return new ToolCallback() {
             @Override
             public org.springframework.ai.tool.definition.ToolDefinition getToolDefinition() {
@@ -265,7 +279,7 @@ public class ToolRegistry {
                         return guardMessage;
                     }
                     return BaiduMapToolGuard.formatDirectionsOutput(
-                            BaiduMapToolGuard.unwrapMcpContent(callback.call(actualInput, toolContext)));
+                            BaiduMapToolGuard.unwrapMcpContent(callMcp(callback, actualInput)));
                 }
                 if ("map_search_places".equals(name)) {
                     actualInput = BaiduMapToolGuard.rewriteSearchPlacesInput(exec, toolInput);
@@ -274,7 +288,7 @@ public class ToolRegistry {
                         StringBuilder merged = new StringBuilder();
                         for (String query : queries) {
                             String one = BaiduMapToolGuard.withQuery(actualInput, query);
-                            String oneOut = BaiduMapToolGuard.unwrapMcpContent(callback.call(one, toolContext));
+                            String oneOut = BaiduMapToolGuard.unwrapMcpContent(callMcp(callback, one));
                             if (!merged.isEmpty()) {
                                 merged.append('\n');
                             }
@@ -284,15 +298,20 @@ public class ToolRegistry {
                         return merged.toString();
                     }
                     return BaiduMapToolGuard.formatSearchPlacesOutput(
-                            BaiduMapToolGuard.unwrapMcpContent(callback.call(actualInput, toolContext)));
+                            BaiduMapToolGuard.unwrapMcpContent(callMcp(callback, actualInput)));
                 }
                 if ("map_geocode".equals(name)) {
-                    String rawOutput = BaiduMapToolGuard.unwrapMcpContent(callback.call(actualInput, toolContext));
+                    String rawOutput = BaiduMapToolGuard.unwrapMcpContent(callMcp(callback, actualInput));
                     BaiduMapToolGuard.rememberGeocode(exec, rawOutput);
                     return BaiduMapToolGuard.formatGeocodeOutput(rawOutput);
                 }
-                return BaiduMapToolGuard.unwrapMcpContent(callback.call(actualInput, toolContext));
+                return BaiduMapToolGuard.unwrapMcpContent(callMcp(callback, actualInput));
             }
         };
+    }
+
+    /** 只传参数调远端 MCP 工具，原因见 {@link #wrap(ToolCallback)} 注释。 */
+    private static String callMcp(ToolCallback callback, String toolInput) {
+        return callback.call(toolInput);
     }
 }
