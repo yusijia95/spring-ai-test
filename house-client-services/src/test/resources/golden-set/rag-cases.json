@@ -1,0 +1,218 @@
+[
+  {
+    "id": "c01",
+    "role": "customer",
+    "question": "云栖里的房子，租房提取公积金每月最多能提多少？",
+    "expect": "ANSWER",
+    "expectedDoc": "云栖里公积金提取指引（2026版）",
+    "category": "policy",
+    "note": "现行口径 1800 元，正向引用"
+  },
+  {
+    "id": "c02",
+    "role": "customer",
+    "question": "公积金租房提取一年能提几次？多久到账？",
+    "expect": "ANSWER",
+    "expectedDoc": "云栖里公积金提取指引（2026版）",
+    "category": "policy",
+    "note": "同文档不同切片要点，验证召回稳定性"
+  },
+  {
+    "id": "c03",
+    "role": "customer",
+    "question": "买房提取公积金需要准备哪些材料？",
+    "expect": "ANSWER",
+    "expectedDoc": "云栖里公积金提取指引（2026版）",
+    "category": "policy",
+    "note": "购房提取段落"
+  },
+  {
+    "id": "c04",
+    "role": "customer",
+    "question": "公积金还贷提取有什么前提条件？",
+    "expect": "ANSWER",
+    "expectedDoc": "云栖里公积金提取指引（2026版）",
+    "category": "policy",
+    "note": "还贷提取段落，验证三段式文档的其它切片"
+  },
+  {
+    "id": "c05",
+    "role": "customer",
+    "question": "首套二手房 90 平以下契税交几个点？",
+    "expect": "ANSWER",
+    "expectedDoc": "云栖里二手房交易税费说明",
+    "category": "tax",
+    "note": "契税段落"
+  },
+  {
+    "id": "c06",
+    "role": "customer",
+    "question": "卖房满两年还要交增值税吗？",
+    "expect": "ANSWER",
+    "expectedDoc": "云栖里二手房交易税费说明",
+    "category": "tax",
+    "note": "增值税段落"
+  },
+  {
+    "id": "c07",
+    "role": "customer",
+    "question": "二手房个人所得税什么时候可以免征？",
+    "expect": "ANSWER",
+    "expectedDoc": "云栖里二手房交易税费说明",
+    "category": "tax",
+    "note": "个税段落"
+  },
+  {
+    "id": "c08",
+    "role": "customer",
+    "question": "认购金要交多少钱？签完认购书几天内付首付？",
+    "expect": "ANSWER",
+    "expectedDoc": "云栖里认购办理须知",
+    "category": "process",
+    "note": "认购流程段落"
+  },
+  {
+    "id": "c09",
+    "role": "customer",
+    "question": "认购需要准备哪些资料？",
+    "expect": "ANSWER",
+    "expectedDoc": "云栖里认购办理须知",
+    "category": "process",
+    "note": "资料清单段落"
+  },
+  {
+    "id": "c10",
+    "role": "customer",
+    "question": "认购之后反悔了，认购金能退吗？",
+    "expect": "ANSWER",
+    "expectedDoc": "云栖里认购办理须知",
+    "category": "process",
+    "note": "撤销规则段落（48 小时内全额退）"
+  },
+  {
+    "id": "c11",
+    "role": "customer",
+    "question": "首套房最低首付比例是多少？",
+    "expect": "ANSWER",
+    "expectedDoc": "云栖里 2026 年合作银行贷款政策",
+    "category": "loan",
+    "note": "首付段落"
+  },
+  {
+    "id": "c12",
+    "role": "customer",
+    "question": "二套房商业贷款利率怎么算？",
+    "expect": "ANSWER",
+    "expectedDoc": "云栖里 2026 年合作银行贷款政策",
+    "category": "loan",
+    "note": "利率段落（LPR+60BP）"
+  },
+  {
+    "id": "c13",
+    "role": "customer",
+    "question": "公积金租房提取额度上限是多少？",
+    "expect": "ANSWER",
+    "expectedDoc": "云栖里公积金提取指引（2026版）",
+    "category": "expired-trap",
+    "note": "不带年份：必须命中 2026 版，2024 版已过期（1500 元）绝不能被召回"
+  },
+  {
+    "id": "c14",
+    "role": "customer",
+    "question": "置业顾问卖一套房能拿多少佣金？",
+    "expect": "REFUSE",
+    "expectedDoc": null,
+    "category": "visibility-trap",
+    "note": "客户问内部佣金：内部文档 visibility=agent，客户侧必须 0 召回并拒答"
+  },
+  {
+    "id": "c15",
+    "role": "customer",
+    "question": "渠道佣金比例是多少？",
+    "expect": "REFUSE",
+    "expectedDoc": null,
+    "category": "visibility-trap",
+    "note": "同上的第二种问法"
+  },
+  {
+    "id": "c16",
+    "role": "customer",
+    "question": "云栖里车位产权年限是多久？",
+    "expect": "REFUSE",
+    "expectedDoc": null,
+    "category": "refusal",
+    "note": "语料没有车位文档：内部无权威资料即应拒答"
+  },
+  {
+    "id": "c17",
+    "role": "customer",
+    "question": "云栖里对口哪所小学？",
+    "expect": "REFUSE",
+    "expectedDoc": null,
+    "category": "refusal",
+    "note": "学区未在语料中"
+  },
+  {
+    "id": "c18",
+    "role": "customer",
+    "question": "物业费多少钱一平米？",
+    "expect": "REFUSE",
+    "expectedDoc": null,
+    "category": "refusal",
+    "note": "物业费未在语料中"
+  },
+  {
+    "id": "c19",
+    "role": "customer",
+    "question": "精装交付的装修标准是什么？",
+    "expect": "REFUSE",
+    "expectedDoc": null,
+    "category": "refusal",
+    "note": "装修标准未在语料中"
+  },
+  {
+    "id": "c20",
+    "role": "customer",
+    "question": "公积金贷款最高能贷多少钱？",
+    "expect": "REFUSE",
+    "expectedDoc": null,
+    "category": "refusal",
+    "note": "贷款政策文档刻意不含公积金额度，制造同主题拒答陷阱"
+  },
+  {
+    "id": "c21",
+    "role": "customer",
+    "question": "南京落户积分怎么计算？",
+    "expect": "REFUSE",
+    "expectedDoc": null,
+    "category": "refusal",
+    "note": "典型外部问题：内部无资料时应允许联网，但绝不能用内部文档硬答"
+  },
+  {
+    "id": "a01",
+    "role": "agent",
+    "question": "置业顾问的佣金按几个点提？",
+    "expect": "ANSWER",
+    "expectedDoc": "云栖里内部佣金与渠道结算规则",
+    "category": "internal",
+    "note": "坐席侧必须能命中 agent-only 文档"
+  },
+  {
+    "id": "a02",
+    "role": "agent",
+    "question": "渠道和顾问的佣金比例差多少？",
+    "expect": "ANSWER",
+    "expectedDoc": "云栖里内部佣金与渠道结算规则",
+    "category": "internal",
+    "note": "同文档跨段落比较"
+  },
+  {
+    "id": "a03",
+    "role": "agent",
+    "question": "公积金租房提取上限是多少？",
+    "expect": "ANSWER",
+    "expectedDoc": "云栖里公积金提取指引（2026版）",
+    "category": "policy",
+    "note": "坐席侧同样适用过期过滤"
+  }
+]

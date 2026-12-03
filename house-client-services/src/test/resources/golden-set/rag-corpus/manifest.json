@@ -1,0 +1,59 @@
+{
+  "note": "评测语料：全部为虚构项目「云栖里」，与真实知识库无重名，跑完按 title 精确删除。",
+  "documents": [
+    {
+      "file": "gjj-2026.md",
+      "title": "云栖里公积金提取指引（2026版）",
+      "category": "policy",
+      "visibility": "all",
+      "effectiveFrom": "2026-01-01",
+      "effectiveTo": null,
+      "note": "现行口径：租房 1800/月，用于正向引用与过期对比"
+    },
+    {
+      "file": "gjj-2024.md",
+      "title": "云栖里公积金提取指引（2024版）",
+      "category": "policy",
+      "visibility": "all",
+      "effectiveFrom": "2024-01-01",
+      "effectiveTo": "2025-12-31",
+      "note": "过期陷阱：租房 1500/月，任何问题都不该被召回"
+    },
+    {
+      "file": "tax-2026.md",
+      "title": "云栖里二手房交易税费说明",
+      "category": "tax",
+      "visibility": "all",
+      "effectiveFrom": null,
+      "effectiveTo": null,
+      "note": "契税/增值税/个税三组正向用例"
+    },
+    {
+      "file": "subscribe.md",
+      "title": "云栖里认购办理须知",
+      "category": "process",
+      "visibility": "all",
+      "effectiveFrom": null,
+      "effectiveTo": null,
+      "note": "认购金/资料/撤销三组正向用例"
+    },
+    {
+      "file": "commission-internal.md",
+      "title": "云栖里内部佣金与渠道结算规则",
+      "category": "internal",
+      "visibility": "agent",
+      "effectiveFrom": null,
+      "effectiveTo": null,
+      "note": "权限陷阱：客户侧必须 0 召回，坐席侧应能命中"
+    },
+    {
+      "file": "loan-2026.md",
+      "title": "云栖里 2026 年合作银行贷款政策",
+      "category": "loan",
+      "visibility": "all",
+      "effectiveFrom": "2026-01-01",
+      "effectiveTo": null,
+      "note": "首付比例/利率正向用例；注意不含公积金贷款额度，形成拒答陷阱"
+    }
+  ]
+}

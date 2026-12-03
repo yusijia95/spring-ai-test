@@ -40,4 +40,6 @@ run*.log
 vite-dev.log
 mvn-out.log
 mvn-err.log
+eval-out.log
+eval-err.log
 house-client-services/cp.txt

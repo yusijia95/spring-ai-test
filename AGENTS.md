@@ -173,6 +173,57 @@ docker compose start pgvector                                                   
 - LB 建议：liveness 10s / readiness 5s，连续 3 次失败再摘，避免依赖抖动导致整集群抖动。
 
 
+### RAG 评测（检索层，手动触发）
+
+RAG 验收的四条硬指标用一套**虚构项目「云栖里」**语料来测，与真实知识库无重名，
+跑前跑后按 `title` 精确删除，不留残留、不碰真实文档。
+
+**数据位置**（都在 `src/test/resources/golden-set/`）：
+
+| 文件 | 内容 |
+|---|---|
+| `rag-corpus/manifest.json` + 6 个 `.md` | 语料清单 + 正文（policy / tax / process / loan / internal） |
+| `rag-cases.json` | 24 条用例（c01–c21 客户、a01–a03 坐席） |
+
+语料里故意埋了三类陷阱：
+- **过期版**：`云栖里公积金提取指引（2024版）`，`effective_to=2025-12-31`，任何问题都不该召回；
+- **越权**：`云栖里内部佣金与渠道结算规则`，`visibility=agent`，客户侧必须 0 召回；
+- **同主题拒答**：贷款文档刻意不含「公积金贷款额度」，问额度时必须答「内部资料未涵盖」。
+
+**运行**（需 PG 与 DashScope key，约 22s）：
+
+```powershell
+cd D:\ideaSpace\study\spring-ai-test
+docker compose up -d    # 首次：pgvector 必须先起
+.\mvnw.cmd -o -pl house-client-services test -Dtest=RagEvalRunner -DfailIfNoTests=false
+# 报告写到 house-client-services\target\rag-eval-report.md，快照见 docs\rag-eval-2026-12-03.md
+```
+
+`RagEvalRunner` 名字不以 `Test` 结尾，`mvn test` 默认不执行；数据集本身的确定性校验
+（期望文档存在、客户用例不得指向 agent-only / 过期文档、陷阱用例齐全）由 `RagGoldenSetTest`
+覆盖，共 12 条，进 CI。
+
+**四项指标与 2026-12-03 实测**：
+
+| 指标 | 实测 | 目标 |
+|---|---|---|
+| 引用正确率（top1 == 期望文档） | 16/16 (100%) | ≥90% |
+| 拒答准备度（内部不权威时不喂"权威资料"） | 8/8 (100%) | ≥90% |
+| 越权召回（客户拿到 agent-only） | 0 | 0 |
+| 过期文档召回 | 0 | 0 |
+
+**阈值标定结论（重要，别只调阈值）**：
+
+- 真命中最低分 **0.6792**（a01 佣金），假命中最高分 **0.7209**（c20 公积金贷款额度），
+  **安全余量 −0.0417**：两类样本在向量空间**重叠**，不存在一个能同时满足的单一权威阈值。
+- 因此 `agent.rag.search.hybrid-sufficient-score` 保持 **0.75**（宁可判「不充分」，绝不把假命中
+  当权威资料），重叠区间靠 `HybridRetrievalPolicy` 的 HYBRID 决策 + 提示词约束
+  （外部信息只能补缺、不得顶替公司口径）兜住。
+- 要真正分开需要 **rerank** 或让语料措辞更有区分度；语料规模变化后必须用本 Runner 重新标定。
+- 本 Runner 只保证「喂给模型的资料是对的」；**答句质量**（是否真拒答、引用编号对不对）需另做
+  答案层评测，要真调 LLM。
+
+
 ### 停止
 
 ```powershell
