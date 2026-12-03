@@ -36,6 +36,23 @@ public final class HybridRetrievalPolicy {
     }
 
     /**
+     * 内部弱命中时是否该补联网：内部查过、有命中，但最高分没到"够权威"阈值，
+     * 而意图选择器又没选 web-search。
+     * <p>
+     * 这类问题内部资料沾边却答不全（实测"公积金贷款最高能贷多少钱"拿到贷款文档 0.72 分，
+     * 文档里却刻意没有额度），旧逻辑判 KNOWLEDGE_ONLY 后只能答"内部资料未涵盖"。
+     * 补联网走 HYBRID 才是正确形态：公开信息补缺口，提示词禁止它顶替公司口径。
+     * <p>
+     * 抽成静态方法是为了让调用方（AgentController）不必自己拼条件，也便于单测覆盖边界。
+     */
+    public static boolean needsWeakHitWebFallback(boolean internalChecked,
+                                                  boolean knowledgeHasHit,
+                                                  double knowledgeTopScore,
+                                                  double sufficientScore) {
+        return internalChecked && knowledgeHasHit && knowledgeTopScore < sufficientScore;
+    }
+
+    /**
      * 计算本轮检索决策。
      *
      * @param internalChecked   本轮是否执行了内部检索（前置检索开关为真且意图涉及知识库/联网）

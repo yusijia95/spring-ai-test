@@ -4,6 +4,7 @@ import com.yusijia.houseclientservices.agent.AgentPrompts;
 import com.yusijia.houseclientservices.agent.HybridRetrievalPolicy;
 import com.yusijia.houseclientservices.agent.RetrievalPlanner;
 import com.yusijia.houseclientservices.agent.Skill;
+import com.yusijia.houseclientservices.agent.SkillCatalog;
 import com.yusijia.houseclientservices.agent.SkillSelector;
 import com.yusijia.houseclientservices.agent.ToolRegistry;
 import com.yusijia.houseclientservices.agent.memory.AgentChatMemory;
@@ -38,6 +39,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 import reactor.core.publisher.Flux;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -56,6 +58,7 @@ public class AgentController {
     private final WebSearchTools webSearchTools;
     private final RagTools ragTools;
     private final SkillSelector skillSelector;
+    private final SkillCatalog skillCatalog;
     private final RetrievalPlanner retrievalPlanner;
     private final ToolRegistry toolRegistry;
     private final AgentChatMemory agentChatMemory;
@@ -68,12 +71,15 @@ public class AgentController {
     private final boolean ragPrefetchEnabled;
     /** 内部资料"足够权威"的分数阈值：达到就不再追加联网检索 */
     private final double hybridSufficientScore;
+    /** 内部弱命中（有命中但未达权威阈值）且选择器没选联网时，是否补联网检索 */
+    private final boolean weakHitFetchWeb;
 
     public AgentController(@Qualifier("houseServiceChatClient") ChatClient houseServiceChatClient,
                            ProjectTools projectTools,
                            WebSearchTools webSearchTools,
                            RagTools ragTools,
                            SkillSelector skillSelector,
+                           SkillCatalog skillCatalog,
                            RetrievalPlanner retrievalPlanner,
                            ToolRegistry toolRegistry,
                            AgentChatMemory agentChatMemory,
@@ -83,12 +89,14 @@ public class AgentController {
                            UserProfileStore userProfileStore,
                            @Value("${agent.chat.model:qwen-max}") String chatModel,
                            @Value("${agent.rag.prefetch.enabled:true}") boolean ragPrefetchEnabled,
-                           @Value("${agent.rag.search.hybrid-sufficient-score:0.75}") double hybridSufficientScore) {
+                           @Value("${agent.rag.search.hybrid-sufficient-score:0.75}") double hybridSufficientScore,
+                           @Value("${agent.rag.search.weak-hit-fetch-web:true}") boolean weakHitFetchWeb) {
         this.houseServiceChatClient = houseServiceChatClient;
         this.projectTools = projectTools;
         this.webSearchTools = webSearchTools;
         this.ragTools = ragTools;
         this.skillSelector = skillSelector;
+        this.skillCatalog = skillCatalog;
         this.retrievalPlanner = retrievalPlanner;
         this.toolRegistry = toolRegistry;
         this.agentChatMemory = agentChatMemory;
@@ -99,6 +107,7 @@ public class AgentController {
         this.chatModel = chatModel;
         this.ragPrefetchEnabled = ragPrefetchEnabled;
         this.hybridSufficientScore = hybridSufficientScore;
+        this.weakHitFetchWeb = weakHitFetchWeb;
     }
 
     @PostMapping(value = "/chat", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
@@ -154,21 +163,43 @@ public class AgentController {
             log.info("agent chat: RAG 前置检索 hits={}, top={}", hits.size(), knowledgeTop);
         }
 
+        // ①.5 弱命中兜底：内部有命中但没到"够权威"阈值，且选择器没选联网时，把 web-search 技能补回来。
+        // 为什么要补：选择器对"公积金贷款最高能贷多少钱"这类问题只选 knowledge，内部却只有
+        // 0.72 的弱命中（贷款文档刻意不含额度），旧逻辑判 KNOWLEDGE_ONLY 后模型只能答"内部资料未涵盖"。
+        // 补上联网后走 HYBRID，公开信息用于补缺口；提示词已限制"外部不得顶替公司口径"。
+        List<Skill> turnSkills = skills;
+        boolean webNeeded = webSelected;
+        if (weakHitFetchWeb && !webSelected
+                && HybridRetrievalPolicy.needsWeakHitWebFallback(
+                        internalChecked, knowledge != null, knowledgeTop, hybridSufficientScore)) {
+            List<Skill> webSkills = skillCatalog.byNames(List.of("web-search"), String.valueOf(user.userId()));
+            if (!webSkills.isEmpty()) {
+                turnSkills = new ArrayList<>(skills);
+                turnSkills.addAll(webSkills);
+                webNeeded = true;
+                log.info("agent chat: 内部弱命中 top={} < 阈值 {}，补联网技能补缺", knowledgeTop, hybridSufficientScore);
+            }
+        }
+
         // ② 决策：内部够权威就跳过联网；内部不足且有 web 需求时补公开信息
         HybridRetrievalPolicy.Decision decision = HybridRetrievalPolicy.decide(
-                internalChecked, knowledge != null, knowledgeTop, webSelected, hybridSufficientScore);
+                internalChecked, knowledge != null, knowledgeTop, webNeeded, hybridSufficientScore);
 
-        // ③ 外部联网前置检索（系统主导）：沿用原逻辑，规划失败时退回"模型自己调 webSearch"
+        // ③ 外部联网前置检索（系统主导）
         String retrieval = null;
         if (decision == HybridRetrievalPolicy.Decision.WEB_ONLY
                 || decision == HybridRetrievalPolicy.Decision.HYBRID) {
             List<String> queries = retrievalPlanner.plan(request.message());
             if (queries.isEmpty()) {
-                log.info("agent chat: 检索规划为空，退回模型自主检索");
-            } else {
-                retrieval = webSearchTools.searchMany(request.message(), queries);
-                log.info("agent chat: 检索规划 queries={}", queries);
+                // 规划器把"本系统业务"判成不需要联网时返回空数组。但这里的 decision 已经是
+                // WEB_ONLY/HYBRID——策略明确要补外部信息，空数组不能再等于"别查了"，否则弱命中
+                // 场景会退化成模型自己决定要不要调工具（实测它直接答"内部资料未涵盖"）。
+                // 兜底用原问题查一次：只多一次搜索调用，换来"要联网就一定查了"的下界。
+                queries = List.of(request.message().trim());
+                log.info("agent chat: 检索规划为空，改为原问题兜底联网");
             }
+            retrieval = webSearchTools.searchMany(request.message(), queries);
+            log.info("agent chat: 检索规划 queries={}", queries);
         }
         log.info("agent chat: 混合检索决策={} knowledgeHit={} webRetrieval={}",
                 decision, knowledge != null, retrieval != null);
@@ -176,7 +207,7 @@ public class AgentController {
         // 顺序：硬约束 + 技能流程 → 会话事实 → 更早对话摘要。
         // 状态与摘要都在技能之后：事实优先于流程说明里的默认行为。
         // 检索结果不进这里：它是外部不可信文本，进 system 就等于拿到最高指令位。
-        String systemPrompt = AgentPrompts.compose(skills, user);
+        String systemPrompt = AgentPrompts.compose(turnSkills, user);
         Map<String, String> sessionState = sessionStateTools.snapshot(String.valueOf(user.userId()), conversationId);
         String sessionBlock = AgentPrompts.sessionBlock(sessionState);
         if (!sessionBlock.isEmpty()) {
@@ -202,7 +233,7 @@ public class AgentController {
             systemPrompt = systemPrompt + "\n" + AgentPrompts.retrievalFormatBlock();
         }
 
-        List<ToolCallback> toolCallbacks = toolRegistry.forSkills(skills, user);
+        List<ToolCallback> toolCallbacks = toolRegistry.forSkills(turnSkills, user);
         // 前置检索成功就把对应工具摘掉，收回模型"要不要再查"的决策权。
         // 注意 searchKnowledge 只在有命中时摘：未命中要留给模型换 query 再试一次。
         if (knowledge != null) {
@@ -224,7 +255,7 @@ public class AgentController {
         }
         log.info("agent chat: conversationId={}, skills={}, tools={}",
                 conversationId,
-                skills.stream().map(Skill::name).collect(Collectors.toList()),
+                turnSkills.stream().map(Skill::name).collect(Collectors.toList()),
                 toolCallbacks.stream().map(callback -> callback.getToolDefinition().name()).toList());
 
         // 本轮工具上下文：登录用户、会话 ID、外部内容标记、工具事实全部装在这里，

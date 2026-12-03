@@ -4,6 +4,8 @@ import com.yusijia.houseclientservices.agent.HybridRetrievalPolicy.Decision;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * 混合检索决策纯函数测试：覆盖"内部检索是否执行 × 是否有命中 × 是否够权威 × 是否有 web 需求"
@@ -73,5 +75,34 @@ class HybridRetrievalPolicyTest {
     void 分数恰好等于阈值视为够权威() {
         assertEquals(Decision.KNOWLEDGE_ONLY,
                 HybridRetrievalPolicy.decide(true, true, SUFFICIENT, true, SUFFICIENT));
+    }
+
+    // ==================== 弱命中兜底 ====================
+
+    @Test
+    void 弱命中且未选联网时需要兜底补联网() {
+        assertTrue(HybridRetrievalPolicy.needsWeakHitWebFallback(true, true, 0.40, SUFFICIENT));
+    }
+
+    @Test
+    void 够权威的命中不需要兜底() {
+        assertFalse(HybridRetrievalPolicy.needsWeakHitWebFallback(true, true, 0.82, SUFFICIENT));
+        // 恰好等于阈值同样不兜底
+        assertFalse(HybridRetrievalPolicy.needsWeakHitWebFallback(true, true, SUFFICIENT, SUFFICIENT));
+    }
+
+    @Test
+    void 没命中或没查内部都不兜底() {
+        assertFalse(HybridRetrievalPolicy.needsWeakHitWebFallback(true, false, 0d, SUFFICIENT));
+        assertFalse(HybridRetrievalPolicy.needsWeakHitWebFallback(false, true, 0.40, SUFFICIENT));
+    }
+
+    @Test
+    void 兜底后走混合检索_保留内部资料同时补联网() {
+        // 兜底的最终目的：decision 从 KNOWLEDGE_ONLY 变成 HYBRID
+        boolean fallback = HybridRetrievalPolicy.needsWeakHitWebFallback(true, true, 0.40, SUFFICIENT);
+        assertTrue(fallback);
+        assertEquals(Decision.HYBRID,
+                HybridRetrievalPolicy.decide(true, true, 0.40, fallback, SUFFICIENT));
     }
 }
