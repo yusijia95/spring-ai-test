@@ -71,6 +71,14 @@ public class MemoryConfig {
         config.setMinIdle(1);
         // 连接失效时（Redis 重启过）优先换一条新连接，而不是把异常抛给业务
         config.setTestOnBorrow(true);
+        // 关掉连接池自带的 JMX 注册。原因不是"我们不用 JMX"，而是它一定会撞名：
+        // commons-pool2 的 MXBean 用固定名 org.apache.commons.pool2:type=GenericObjectPool,name=pool
+        // （name 前缀默认 "pool"），池对象在构造时就注册一次；而 Spring Boot 的 MBeanExporter 会
+        // 自动把实现了 MBeanRegistration 的 Bean（JedisPool 就是）再导出一次，第二次注册同名 MXBean
+        // 直接抛 InstanceAlreadyExistsException，把整个 ApplicationContext 打挂。
+        // 触发条件很隐蔽：只要 JVM 里开了 JMX 导出（IDE 的 Spring Boot 运行配置、或 -Dspring.jmx.enabled=true），
+        // 启动就失败；用 java -cp 裸跑反而正常，容易误判成"环境问题"。
+        config.setJmxEnabled(false);
         String pwd = password == null || password.isBlank() ? null : password;
         return new JedisPool(config, host, port, timeoutMillis, pwd, database);
     }

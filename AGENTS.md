@@ -307,6 +307,13 @@ Stop-Process -Id <PID>
 
 - **增量编译会假通过**：必须 `clean compile`，否则 `target\classes` 里的旧 class 会掩盖缺 import。
 - `MemoryConfig` 不要注册第二个 `DataSource` Bean：会顶掉 Spring Boot 的 MySQL 自动装配；PG 池用 `db/PostgresDataSource`。
+- **IDE 里启动报 `InstanceAlreadyExistsException: org.apache.commons.pool2:type=GenericObjectPool,name=pool`**：
+  `JedisPool` 构造时就把 commons-pool2 的 MXBean 注册成固定名（`name` 前缀默认 `pool`），
+  Spring Boot 的 `MBeanExporter` 又会把实现 `MBeanRegistration` 的 Bean（JedisPool 就是）再导出一次，
+  第二次注册同名 MXBean 直接抛异常、打挂 ApplicationContext。已在 `MemoryConfig` 里
+  `config.setJmxEnabled(false)` 修掉，**不要删这一行**。
+  隐蔽点：用 `java -cp` 裸跑（JMX 未开）复现不出来，别误判成环境问题；
+  复现命令是启动时加 `-Dspring.jmx.enabled=true`。
 - 每次改 `application.properties` / `resources/` 都要重新 `compile`，否则 `target\classes` 里是旧资源。
 - 冒烟结束后清理：`cp.txt`、Redis `chat:verify-*` / `session:verify-*`、PG 里 `verify-*` 摘要行。
 - **不要用 PowerShell `Set-Content` / `Get-Content -Raw` 改 Java 源文件**：默认按 GBK 读 UTF-8，

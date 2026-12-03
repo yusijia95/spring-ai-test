@@ -254,8 +254,11 @@ try {
             if (Test-Path 'D:\work\Java\jdk21\bin\java.exe') { $javaExe = 'D:\work\Java\jdk21\bin\java.exe' }
             elseif ($env:JAVA21_HOME) { $javaExe = Join-Path $env:JAVA21_HOME 'bin\java.exe' }
             $cp = 'target\classes;' + (Get-Content (Join-Path $moduleDir 'cp.txt') -Raw).Trim()
+            # 故意开 JMX：IDE 的 Spring Boot 运行配置默认就是开的，而 JedisPool 的 commons-pool2
+            # MXBean 撞名（MemoryConfig 里 setJmxEnabled(false) 修掉的那个）只在开 JMX 时才会打挂启动。
+            # 回归用真实场景跑，才挡得住有人把那行删掉。
             $script:appProcess = Start-Process -FilePath $javaExe `
-                -ArgumentList @('-Dfile.encoding=UTF-8', '-cp', $cp, 'com.yusijia.houseclientservices.HouseClientServicesApplication') `
+                -ArgumentList @('-Dfile.encoding=UTF-8', '-Dspring.jmx.enabled=true', '-cp', $cp, 'com.yusijia.houseclientservices.HouseClientServicesApplication') `
                 -WorkingDirectory $moduleDir `
                 -RedirectStandardOutput $runLog -RedirectStandardError (Join-Path $root 'run-err.log') `
                 -NoNewWindow -PassThru
